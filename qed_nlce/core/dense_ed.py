@@ -90,14 +90,11 @@ def assert_qed_available() -> None:
 
         # A caller that set QED_CORE_DIR has already pinned a build (PYTHONPATH gives
         # the source package, QED_CORE_DIR the extension): never re-pin under it.
-        # Otherwise fall back to a sibling SOURCE tree that carries a built _core,
-        # newest name first. That list used to be the single hard-coded "QED", the
-        # RETIRED repo name: with a stale build still lying there it silently pinned
-        # the old library, so a downstream gate could report green while exercising
-        # code nobody was changing.
+        # Otherwise fall back to the sibling QED_Spin SOURCE tree when it carries a
+        # built _core. Never the RETIRED "QED" sibling: it still has a build on disk,
+        # and pinning it would run the old library while reporting the new one.
         _here = os.path.dirname(__file__)
-        _siblings = [os.path.abspath(os.path.join(_here, "..", "..", "..", name, "python"))
-                     for name in ("QED_Spin", "QED")]
+        _siblings = [os.path.abspath(os.path.join(_here, "..", "..", "..", "QED_Spin", "python"))]
         qed_py = (None if os.environ.get("QED_CORE_DIR")
                   else next((c for c in _siblings if _carries_core(c)), None))
         has_editable_finder = any(
