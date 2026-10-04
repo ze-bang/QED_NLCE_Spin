@@ -157,35 +157,39 @@ def _cycle_lengths(perm) -> list:
     return out
 
 
-def _trace_on_subspace(perm, n: int, n_up: int, parity: bool) -> int:
-    """tr(U_perm) on the Sz sector n_up (n_up >= 0), on the even-parity half (parity), or on the
-    full space: the number of basis states the permutation fixes there."""
-    cyc = _cycle_lengths(perm)
-    if n_up < 0 and not parity:
-        return 1 << len(cyc)
-    poly = np.zeros(n + 1, dtype=object); poly[0] = 1
-    for L in cyc:                                   # multiply by (1 + x^L)
-        new = poly.copy()
-        new[L:] = new[L:] + poly[:n + 1 - L]
-        poly = new
-    if n_up >= 0:
-        return int(poly[n_up])
-    return int(sum(poly[0::2]))                     # even-parity half (the other half is alike or larger by <= |A|)
+def _fixed_count_poly(cycle_type, n: int) -> np.ndarray:
+    """Coefficients of prod_cycles (1 + x^len): entry m = basis states with m up spins that a
+    permutation of this cycle type fixes. int64 is exact up to C(62, 31)."""
+    poly = np.zeros(n + 1, dtype=np.int64); poly[0] = 1
+    for L in cycle_type:
+        poly[L:] = poly[L:] + poly[:n + 1 - L].copy()
+    return poly
 
 
 def max_block_bound(cs: ClusterSymmetry, n: int) -> int:
-    """Rigorous upper bound on the largest block the engine builds (see module docstring)."""
+    """Rigorous upper bound on the largest block the engine builds (see module docstring). The
+    trace of U_a on a subspace depends only on a's cycle type, so each distinct type is counted
+    once (a group of thousands of elements has a handful of types)."""
     n_up = n // 2 if cs.sz_conserved else -1
     if cs.spatial is None:
         return comb(n, n_up) if n_up >= 0 else ((1 << n) // 2 if cs.sz_parity else 1 << n)
-    A = [list(a) for a in cs.spatial.abelian]
-    tot = sum(abs(_trace_on_subspace(a, n, n_up, cs.sz_parity and not cs.sz_conserved)) for a in A)
-    bound = -(-tot // len(A))                       # ceil
-    if cs.sz_parity and not cs.sz_conserved:
-        # the odd half: tr_odd = tr_full - tr_even; take the larger of the two halves' bounds
-        tot_odd = sum(abs(_trace_on_subspace(a, n, -1, False) - _trace_on_subspace(a, n, -1, True)) for a in A)
-        bound = max(bound, -(-tot_odd // len(A)))
-    return int(max(1, bound))
+    from collections import Counter
+    types = Counter(tuple(sorted(_cycle_lengths(a))) for a in cs.spatial.abelian)
+    order = sum(types.values())
+    halves = [0, 0]                                  # sum |tr| on the even / odd up-spin halves
+    tot = 0
+    for ct, mult in types.items():
+        poly = _fixed_count_poly(ct, n)
+        if n_up >= 0:
+            tot += mult * int(poly[n_up])
+        else:
+            halves[0] += mult * int(poly[0::2].sum()); halves[1] += mult * int(poly[1::2].sum())
+    if n_up < 0:
+        if cs.sz_parity:
+            tot = max(halves)                        # the larger of the two parity halves' bounds
+        else:
+            tot = sum(mult * (1 << len(ct)) for ct, mult in types.items())
+    return int(max(1, -(-tot // order)))             # ceil
 
 
 def plan_exact_solve(qop, cs: ClusterSymmetry, options, *, log_tag: str = "engine") -> ExactPlan:

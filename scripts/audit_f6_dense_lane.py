@@ -104,8 +104,8 @@ def main() -> None:
             continue
         suspect += 1
         qop = read_qed_operator(str(ham), n)
-        res = qed.solve(qop, num_eigenvalues=1)
-        e0 = float(sorted(res.eigenvalues)[0])
+        res = qed.eigs(qop, 1)                    # qed >= 0.5: eigs replaces solve
+        e0 = float(np.min(res.energies))
         checked += 1
         ok = abs(e0 - e0_stored) <= args.tol * max(1.0, abs(e0))
         print(f"{'OK ' if ok else 'BAD'} {tag:34s} N={n:2d} "
