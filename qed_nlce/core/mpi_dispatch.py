@@ -2,7 +2,7 @@
 
 Provides embarrassingly-parallel distribution of per-cluster ED jobs
 across MPI ranks. Each rank processes a subset of clusters using the
-existing in-process ``qed.solve`` / ``qed.thermal`` backend.
+existing in-process ``qed.eigs`` / ``qed.thermal`` backend.
 
 Usage (HPC job script)::
 

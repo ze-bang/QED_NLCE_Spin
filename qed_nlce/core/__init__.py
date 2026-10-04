@@ -19,7 +19,7 @@ research code is expected to subclass against:
 
 * :class:`EDOptions` -- the per-cluster knobs each ``Pipeline`` fills
   in. The in-process :func:`run_ed_in_process` translates them into
-  kwargs for the canonical ``qed.solve(H, ...)`` / ``qed.thermal(H,
+  kwargs for the canonical ``qed.eigs(H, ...)`` / ``qed.thermal(H,
   ...)`` Python verbs and dispatches to ``qed`` directly; there is
   no ``./ED`` subprocess path.
 

@@ -442,12 +442,46 @@ def test_prune_removes_the_thermo_directory_too(tmp_path):
 
 def test_budget_env_parsing(monkeypatch):
     from qed_nlce.core.cache import cache_budget_from_env
+    monkeypatch.delenv("QED_NLCE_CACHE_MAX_ENTRIES", raising=False)
     monkeypatch.setenv("QED_NLCE_CACHE_MAX_GB", "2")
     monkeypatch.setenv("QED_NLCE_CACHE_MAX_AGE_DAYS", "7")
-    assert cache_budget_from_env() == (2 * 1024 ** 3, 7.0)
+    assert cache_budget_from_env() == (2 * 1024 ** 3, 7.0, None)
+    monkeypatch.setenv("QED_NLCE_CACHE_MAX_ENTRIES", "1500")
+    assert cache_budget_from_env() == (2 * 1024 ** 3, 7.0, 1500)
     # Garbage must not take down a run mid-job.
     monkeypatch.setenv("QED_NLCE_CACHE_MAX_GB", "not-a-number")
     assert cache_budget_from_env()[0] is None
+    monkeypatch.setenv("QED_NLCE_CACHE_MAX_ENTRIES", "not-a-number")
+    assert cache_budget_from_env()[2] is None
+    monkeypatch.setenv("QED_NLCE_CACHE_MAX_ENTRIES", "-5")
+    assert cache_budget_from_env()[2] is None
+
+
+def test_prune_by_entry_count_evicts_coldest_first(tmp_path):
+    """The inode counterpart of the size budget.
+
+    A cluster cache is many SMALL files, so a byte budget alone can sit far
+    under quota while the file quota is exhausted -- observed 2026-09-09 with
+    1.17e6 files on /scratch against a 1e6 limit, which made unrelated jobs
+    fail at submission with EDQUOT.
+    """
+    root = str(tmp_path / "cache")
+    _make_entry(root, "ab", "ab" + "0" * 30, size=64, age_days=90.0)
+    _make_entry(root, "cd", "cd" + "0" * 30, size=64, age_days=60.0)
+    warm, _ = _make_entry(root, "ef", "ef" + "0" * 30, size=64, age_days=1.0)
+    # Tiny entries: a byte budget would never fire here.
+    r = prune_cache(root, max_bytes=10 * 1024 ** 3, max_entries=1)
+    assert r["entries_removed"] == 2
+    assert cache_stats(root)["total_entries"] == 1
+    assert os.path.exists(warm)         # the most recently used one survives
+
+
+def test_prune_entry_count_is_a_noop_when_already_under(tmp_path):
+    root = str(tmp_path / "cache")
+    _make_entry(root, "ab", "ab" + "0" * 30, age_days=5.0)
+    r = prune_cache(root, max_entries=10)
+    assert r["entries_removed"] == 0
+    assert cache_stats(root)["total_entries"] == 1
 
 
 def test_no_budget_means_no_automatic_eviction(tmp_path, monkeypatch):

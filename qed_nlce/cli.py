@@ -111,9 +111,9 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--no_cache", action="store_true",
                    help="Disable the on-disk eigenvalue / subcluster cache")
 
-    # Exact-ED backend (qed.full_spectrum) device + completeness gate.
+    # Exact-ED backend (qed.spectrum) device + completeness gate.
     g.add_argument("--device", type=str, default="cpu", choices=["cpu", "gpu"],
-                   help="Device for the qed.full_spectrum exact ED backend "
+                   help="Device for the qed.spectrum exact ED backend "
                         "(default: cpu)")
     g.add_argument("--allow_incomplete_ed", action="store_true",
                    help="Proceed to NLCE summation even if some clusters' ED "
@@ -177,12 +177,14 @@ def _run_cache_maintenance(args) -> int:
     # --cache_prune
     max_bytes = (int(args.cache_max_gb * 1024 ** 3)
                  if args.cache_max_gb is not None else None)
-    if args.cache_max_age_days is None and max_bytes is None:
-        print("--cache_prune needs --cache_max_age_days and/or --cache_max_gb; "
-              "nothing to do.")
+    if (args.cache_max_age_days is None and max_bytes is None
+            and args.cache_max_entries is None):
+        print("--cache_prune needs --cache_max_age_days, --cache_max_gb "
+              "and/or --cache_max_entries; nothing to do.")
         return 2
     r = prune_cache(root, max_age_days=args.cache_max_age_days,
-                    max_bytes=max_bytes, dry_run=args.cache_dry_run)
+                    max_bytes=max_bytes, max_entries=args.cache_max_entries,
+                    dry_run=args.cache_dry_run)
     verb = "Would remove" if r["dry_run"] else "Removed"
     print(f"Cache: {r['cache_dir']}")
     print(f"  {verb} {r['entries_removed']} of {r['entries_before']} entries "
@@ -234,6 +236,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                      help="With --cache_prune: drop entries unused for longer than this")
     pre.add_argument("--cache_max_gb", type=float, default=None,
                      help="With --cache_prune: evict coldest-first until under this size")
+    pre.add_argument("--cache_max_entries", type=int, default=None,
+                     help="With --cache_prune: evict coldest-first until at most this many "
+                          "entries remain (bounds INODES; a cluster cache is many small files "
+                          "and can exhaust a file quota long before a byte quota)")
     pre.add_argument("--cache_dry_run", action="store_true",
                      help="With --cache_prune: report what would go, delete nothing")
     pre.add_argument("--cache_dir", type=str, default=None,

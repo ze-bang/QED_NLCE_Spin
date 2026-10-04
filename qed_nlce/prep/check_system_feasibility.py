@@ -6,7 +6,7 @@ Estimates memory requirements and provides recommendations.
 IMPORTANT -- relationship to the actual NLCE pipeline router:
 the pipeline (qed_nlce.core.dense_ed.run_ed_in_process) dispatches each
 cluster by raw Hilbert dimension against ``--oftlm_cutoff`` (default
-2^18): below it, EXACT full-spectrum ED via ``qed.full_spectrum`` with
+2^18): below it, EXACT full-spectrum ED via ``qed.spectrum`` with
 abelian + non-abelian symmetry / U(1)-Sz / spin-flip / time-reversal
 reduction; above it, matrix-free stochastic OFTLM. The ``FULL``
 estimate below assumes NO symmetry reduction and is therefore a
@@ -128,7 +128,7 @@ def estimate_memory_requirements(
         total_memory = vector_size * min(50, krylov_dim)
     elif method == "FULL":
         # Full diagonalization: needs to store matrix. NOTE: worst-case
-        # UPPER BOUND -- the pipeline's exact tier (qed.full_spectrum)
+        # UPPER BOUND -- the pipeline's exact tier (qed.spectrum)
         # block-diagonalizes by every available symmetry first, so the
         # true peak is max_block_dim^2, often orders of magnitude less.
         total_memory = hilbert_dim * hilbert_dim * COMPLEX_SIZE

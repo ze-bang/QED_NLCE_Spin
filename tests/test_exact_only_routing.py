@@ -40,8 +40,8 @@ def _wire(monkeypatch, feasible):
     monkeypatch.setattr(
         dense_ed, "resolve_cluster_symmetry",
         lambda qop, **kw: ClusterSymmetry(
-            gens=None, sz_conserved=True, sz_parity=True, spin_flip=True,
-            time_reversal=True, abelian_size=1, num_star_perms=0))
+            spatial=None, sz_conserved=True, sz_parity=False, real=True,
+            abelian_size=1, num_residues=0))
     monkeypatch.setattr(
         dense_ed, "plan_exact_solve",
         lambda qop, cs, options, **kw: ExactPlan(

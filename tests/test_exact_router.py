@@ -5,8 +5,8 @@ weight cancellation ~ (J/T)^n meets a flat ~1e-3 sample error), so the
 router must send every cluster that CAN be solved exactly to the exact
 tier -- gated by the largest symmetry block and available RAM, not the
 raw Hilbert dimension. The plan and the solver consume the SAME
-resolved ClusterSymmetry, and a borderline Burnside estimate is refined
-by the engine's actual plan_only star plan.
+resolved ClusterSymmetry, and the largest block is bounded rigorously from
+the cycle types of the abelian group (qed >= 0.7 has no plan_only probe).
 """
 from __future__ import annotations
 
@@ -68,13 +68,12 @@ def tiny_ram(monkeypatch):
 
 def test_19site_xxz_with_reflection_routes_exact(big_ram):
     """The order-6 pyrochlore regime: 2^19 raw, but C(19,9)/2 ~ 46k real.
-    The 46k estimate is within 4x of the 120k cap, so this also
-    exercises the plan_only refinement (block_exact)."""
+    The block bound (cycle type of the reflection: (C(19,9) + 126)/2 = 46 252) is rigorous."""
     cs, plan = _plan(_xxz_chain(19), 19)
     assert cs.sz_conserved and cs.time_reversal
     assert plan.feasible
-    assert plan.block_exact, "borderline estimate must be plan-refined"
-    assert plan.max_block <= 120_000
+    assert plan.block_exact
+    assert plan.max_block == (comb(19, 9) + 126) // 2
 
 
 def test_19site_szbroken_routes_oftlm(big_ram):
@@ -106,12 +105,10 @@ def test_17site_parity_broken_routes_oftlm(big_ram):
 
 def test_22site_xxz_routes_oftlm(big_ram):
     """Order-7 pyrochlore regime on a LOW-symmetry cluster:
-    C(22,11)/2 = 352k blows the 120k block cap. The over-limit Burnside
-    estimate is a certain rejection (max >= average), so the plan must
-    NOT pay for a plan_only refinement here."""
+    C(22,11)/2 = 352k blows the 120k block cap; the rigorous bound is at least the average."""
     _cs, plan = _plan(_xxz_chain(22), 22)
     assert not plan.feasible
-    assert not plan.block_exact
+    assert plan.max_block >= comb(22, 11) // 2
 
 
 def test_sector_cap_rejects_symmetric_order7(big_ram):
@@ -137,8 +134,7 @@ def test_ram_guard_blocks_exact(tiny_ram):
 def test_exact_max_block_knob(big_ram):
     _cs, plan = _plan(_xxz_chain(19), 19, EDOptions(exact_max_block=1000))
     assert not plan.feasible
-    # certain rejection: estimate 46k >> 1k cap, no plan_only spent
-    assert not plan.block_exact
+    assert plan.max_block > 1000
 
 
 def test_resolved_symmetry_matches_expectations(big_ram):

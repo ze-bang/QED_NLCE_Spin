@@ -93,25 +93,16 @@ def read_operator(ham_subdir: str, num_sites: int) -> SpinHalfOperator:
 
 
 def read_qed_operator(ham_subdir: str, num_sites: int):
-    """Reconstruct a native ``qed._core.Operator`` from ``ham_subdir``.
+    """Reconstruct a native ``qed.Operator`` from ``ham_subdir``.
 
-    The C++ loader parses the same mVMC-banner ``Trans.dat`` /
-    ``InterAll.dat`` files :func:`write_operator` emits, so the runtime ED
-    path needs no :class:`SpinHalfOperator` middleman (that class remains
-    for the geometry builders and the test oracle). Missing files are
-    tolerated exactly like :func:`read_operator` (a cluster may have no
-    single-site terms).
+    qed 0.5 retired the C++ ``Trans.dat`` / ``InterAll.dat`` loaders (the HPhi file interface), so
+    the files :func:`write_operator` emits are parsed here by :func:`read_operator` and handed to
+    the library term by term (:func:`~qed_nlce.ed.oftlm.spinhalf_to_qed`). Missing files are
+    tolerated exactly like :func:`read_operator` (a cluster may have no single-site terms).
     """
-    from qed._core import Operator
+    from .oftlm import spinhalf_to_qed
 
-    qop = Operator(int(num_sites), 0.5)
-    trans = os.path.join(ham_subdir, "Trans.dat")
-    inter = os.path.join(ham_subdir, "InterAll.dat")
-    if os.path.exists(trans):
-        qop.load_trans(trans)
-    if os.path.exists(inter):
-        qop.load_inter_all(inter)
-    return qop
+    return spinhalf_to_qed(read_operator(ham_subdir, int(num_sites)))
 
 
 def write_site_info(

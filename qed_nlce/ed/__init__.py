@@ -4,15 +4,15 @@
 The RUNTIME path (see :mod:`qed_nlce.ed.engine`):
 
 * :func:`resolve_cluster_symmetry` -- ONE symmetry resolution per
-  cluster: the spatial GeneratorSet (abelian generators + the
-  non-abelian residue as ``star_perms``, clique-budgeted upstream) and
+  cluster: the spatial qed.Symmetries (abelian generators + the
+  non-abelian residue as residues, clique-budgeted upstream) and
   the conserved-quantity flags (U(1) S^z, native Sz-parity, spin-flip,
   time-reversal). Consumed by both the router and the solver.
 * :func:`plan_exact_solve` -- block-aware feasibility of the exact
   tier (Burnside estimate, refined by the engine's actual
   ``plan_only`` star plan when borderline).
 * :func:`full_spectrum` -- exact full spectrum via ONE
-  ``qed.full_spectrum`` call carrying all of the above.
+  ``qed.spectrum`` call carrying all of the above.
 * :func:`oftlm_thermodynamics` -- matrix-free stochastic OFTLM for
   clusters above the exact tier's reach.
 * :func:`thermodynamics` -- energy / specific heat / entropy / free

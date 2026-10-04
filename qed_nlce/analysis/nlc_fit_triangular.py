@@ -241,6 +241,12 @@ def _unpack_g_c(params, fixed_params, model):
     return float(fixed_params.get("g_c", 2.0))
 
 
+class NLCERunError(RuntimeError):
+    """The NLCE subprocess failed or produced no specific-heat file. Raised instead of returning
+    (None, None): a caller that interpolated None used to score a curve of zeros (or crash later
+    with an unrelated numpy error), which is how a broken qed import once passed for a result."""
+
+
 def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=None, field_dir=None):
     """
     Run triangular lattice NLCE with the given parameters.
@@ -327,7 +333,6 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
         nlce_script,
         '--max_order', str(fixed_params["max_order"]),
         '--h', f'{h_value:.12f}',
-        '--ed_executable', str(fixed_params["ED_path"]),
         '--field_dir', f'{field_dir[0]:.12f}', f'{field_dir[1]:.12f}', f'{field_dir[2]:.12f}',
         '--temp_points_file', temp_points_file,
         '--temp_min', f'{temp_min:.8f}',
@@ -422,26 +427,23 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
     else:
         cmd.append('--skip_ham_prep')
     
+    nlc_dir = os.path.join(work_dir, f'nlc_results_order_{fixed_params["max_order"]}')
+    spec_heat_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
+    # A file left by an EARLIER run must never pass for this one's result.
+    if os.path.exists(spec_heat_file):
+        os.remove(spec_heat_file)
     try:
         subprocess.run(cmd, check=True, capture_output=True)
-        
-        nlc_dir = os.path.join(work_dir, f'nlc_results_order_{fixed_params["max_order"]}')
-        spec_heat_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
-        
-        if not os.path.exists(spec_heat_file):
-            logging.error(f"Specific heat file not found: {spec_heat_file}")
-            return None, None
-        
-        calc_data = np.loadtxt(spec_heat_file)
-        calc_temp = calc_data[:, 0]
-        calc_spec_heat = calc_data[:, 1]
-        
-        return calc_temp, calc_spec_heat
-        
     except subprocess.CalledProcessError as e:
-        logging.error(f"Error running NLCE: {e}")
-        logging.error(f"Stderr: {e.stderr.decode('utf-8')}")
-        return None, None
+        tail = "\n".join((e.stderr or b"").decode("utf-8", "replace").splitlines()[-40:])
+        logging.error("NLCE subprocess failed (rc %s): %s", e.returncode, tail)
+        raise NLCERunError(f"NLCE subprocess failed (rc {e.returncode}); stderr tail:\n{tail}") from e
+    if not os.path.exists(spec_heat_file):
+        raise NLCERunError(f"NLCE finished but wrote no specific-heat file: {spec_heat_file}")
+    calc_data = np.loadtxt(spec_heat_file)
+    if calc_data.ndim != 2 or calc_data.shape[0] < 2 or not np.all(np.isfinite(calc_data[:, :2])):
+        raise NLCERunError(f"NLCE specific-heat file is malformed or non-finite: {spec_heat_file}")
+    return calc_data[:, 0], calc_data[:, 1]
 
 
 def interpolate_calc_data(calc_temp, calc_spec_heat, exp_temp):
@@ -494,10 +496,17 @@ def _compute_single_field(args_tuple):
     """
     field_idx, model_params, fixed_params, exp_temp, field_work_dir, \
         h_field, temp_range, field_dir = args_tuple
-    calc_temp, calc_spec_heat = run_nlce_triangular(
-        model_params, fixed_params, exp_temp, field_work_dir,
-        h_field=h_field, temp_range=temp_range, field_dir=field_dir
-    )
+    try:
+        calc_temp, calc_spec_heat = run_nlce_triangular(
+            model_params, fixed_params, exp_temp, field_work_dir,
+            h_field=h_field, temp_range=temp_range, field_dir=field_dir
+        )
+    except NLCERunError as exc:
+        # Inside an optimiser loop a failed point is scored as a failure (interpolate_calc_data
+        # turns None into zeros -> a huge chi^2), but LOUDLY, never as a silent result.
+        logging.error("field %d: NLCE failed at params %s -- scored as a failure: %s",
+                      field_idx, list(model_params), exc)
+        calc_temp, calc_spec_heat = None, None
     return field_idx, calc_temp, calc_spec_heat
 
 

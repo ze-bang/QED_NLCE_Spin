@@ -4,7 +4,7 @@ reproduce the pure-Python oracle (tests/oracle) to machine precision.
 This is the regression guard for the dense-ED tier living entirely on
 QED's C++ symmetry engine (qed_nlce.ed.engine.full_spectrum: U(1)-Sz /
 native Sz-parity, spatial abelian + non-abelian little-group projection
-via the GeneratorSet's star_perms residue, spin-flip transport, time
+via the qed.Symmetries residues (little-group irreps), spin flip, time
 reversal). If this test ever fails, do NOT trust any NLCE numbers until
 it's fixed.
 """
@@ -130,15 +130,12 @@ def test_pyrochlore_order4_parity(pyro_clusters):
     _assert_parity(op)
 
 
-def test_high_aut_projection_lane_parity():
-    """|Aut| far past the clique budget: a star graph K_{1,9} has
-    |Aut| = 9! = 362880. find_symmetries must return promptly (greedy
-    budget branch), carry a non-empty star_perms residue, the projection
-    lane must ENGAGE on it, and the spectrum must match the oracle --
-    this replaces the retired raw-generator-list workaround, which
-    discarded the residue on exactly these clusters."""
-    from qed.point_group_routing import resolve_projection_lane
-
+def test_high_aut_cluster_parity():
+    """|Aut| far past the library's enumeration cap: a star graph K_{1,9} has |Aut| = 9! = 362880.
+    qed >= 0.6 counts such a group but does not enumerate it (more than 4096 automorphisms): the
+    result carries an ``aut_capped`` diagnostic and NO spatial symmetry, and the cluster is solved
+    with the Sz / flip / time-reversal reductions alone. find_symmetries must still return promptly
+    and the spectrum must match the oracle."""
     n = 10
     op = SpinHalfOperator(n)
     for leaf in range(1, n):
@@ -147,12 +144,24 @@ def test_high_aut_projection_lane_parity():
         op.add_two(OP_SM, 0, OP_SP, leaf, 0.5)
     ref = np.sort(solve_spectrum(op, use_symmetry=True))
     cs, test = _run_engine(op)
-    assert cs.gens is not None and cs.num_star_perms > 0
-    lane = resolve_projection_lane(cs.gens, point_group="auto",
-                                   consumer="full_spectrum",
-                                   eigenvalues_only=True)
-    assert lane.mode == "project"
+    assert cs.spatial is None
+    assert any(code == "aut_capped" for code, _msg in cs.diagnostics), cs.diagnostics
     np.testing.assert_allclose(ref, test, atol=1e-8, rtol=0)
+
+
+@pytest.mark.parametrize("n", [8, 10, 12])
+def test_block_bound_is_an_upper_bound(n):
+    """The cycle-type bound of plan_exact_solve must dominate every block the engine actually
+    built (read from the levels' block_dim), on rings whose dihedral group gives group sectors."""
+    import qed
+    from qed_nlce.ed.engine import max_block_bound
+
+    op = _heisenberg_ring(n, jz=0.7)
+    qop = spinhalf_to_qed(op)
+    cs = resolve_cluster_symmetry(qop)
+    res = qed.spectrum(qop, sym=qed.Symmetry(spatial=cs.spatial, sz=n // 2))
+    built = max(int(lv.block_dim) for lv in res.levels)
+    assert built <= max_block_bound(cs, n), (built, max_block_bound(cs, n))
 
 
 @pytest.mark.slow

@@ -8,11 +8,11 @@ Runs a single cluster's ED in-process, entirely on the QED library via
     (:func:`qed_nlce.ed.io.read_qed_operator` -- no Python middleman),
   * resolve the cluster's symmetry ONCE
     (:func:`~qed_nlce.ed.engine.resolve_cluster_symmetry`: spatial
-    GeneratorSet with the non-abelian residue, U(1)-Sz / native
+    qed.Symmetries with the non-abelian residue, U(1)-Sz / native
     Sz-parity / spin-flip / time-reversal flags),
   * EXACT full diagonalization for EVERY cluster (the default policy)
     via :func:`~qed_nlce.ed.engine.full_spectrum` -- one
-    ``qed.full_spectrum`` call carrying ALL of that symmetry. Above
+    ``qed.spectrum`` call carrying ALL of that symmetry. Above
     ``options.oftlm_cutoff`` the block-aware plan
     (:func:`~qed_nlce.ed.engine.plan_exact_solve`) is consulted as an
     ADVISORY: an over-cap cluster logs a loud warning (the job may run
@@ -64,7 +64,7 @@ __all__ = ["can_run_in_process", "run_ed_in_process", "assert_qed_available"]
 def assert_qed_available() -> None:
     """Fail fast (before any cluster work) if the ``qed`` backend is missing.
 
-    Both ED tiers (exact ``qed.full_spectrum`` and OFTLM) depend on the
+    Both ED tiers (exact ``qed.spectrum`` and OFTLM) depend on the
     ``qed`` C++ package. Import it lazily inside a long unattended run
     and a missing/broken install only surfaces after hours of earlier
     cluster work; call this once at workflow start instead.
@@ -118,10 +118,23 @@ def assert_qed_available() -> None:
         raise ImportError(
             "The 'qed' C++ package is required for the QED_NLCE exact-ED "
             "backend (qed_nlce.ed.engine / qed_nlce.ed.oftlm). Install it "
-            "(see the sibling QED repo) before running any pipeline -- "
+            "(see the sibling QED_Spin repo) before running any pipeline -- "
             "failing now rather than after cluster work has already run. "
             f"Original error: {exc}"
         ) from exc
+    # The engine is written for the qed >= 0.7 surface. A python layer newer or older than its
+    # _core fails SOFT deep inside a run (garbage spectra in seconds), so check the version AND
+    # that the compiled extension answers the calls the engine makes, once, here.
+    from ..ed.engine import _qed
+    _qed()
+    try:
+        _core.sectors.sz_content(qed.Operator(2))
+    except Exception as exc:
+        raise ImportError(
+            f"qed {qed.__version__} at {qed.__file__}: the python layer and its _core do not match "
+            f"({exc}). Pin one consistent build (qed_builds/main-<sha>/python)."
+        ) from exc
+    logging.info("qed %s from %s", qed.__version__, qed.__file__)
 
 
 def can_run_in_process(method: str) -> bool:  # noqa: ARG001 - dense only

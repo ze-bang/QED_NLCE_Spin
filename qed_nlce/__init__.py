@@ -9,7 +9,7 @@ Public package layout
     :class:`NLCEWorkflow` orchestrator, and the in-process ED bridge
     (:class:`EDOptions`, :func:`run_ed_in_process`, plus I/O helpers).
     Each cluster's ED step is dispatched through the canonical
-    ``qed.solve(H, ...)`` / ``qed.thermal(H, ...)`` Python verbs
+    ``qed.eigs(H, ...)`` / ``qed.thermal(H, T, ...)`` Python verbs
     directly; there is no ``./ED`` subprocess path.
 
 * :mod:`qed_nlce.geometries`

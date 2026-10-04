@@ -19,11 +19,15 @@ from .thermo import ThermoResult
 
 
 def spinhalf_to_qed(op: SpinHalfOperator):
-    """Build a native QED ``Operator`` (C++ matvec) from a SpinHalfOperator."""
-    from qed._core import Operator, OP_SPLUS, OP_SMINUS
-    from qed._core import OP_SZ as Q_SZ
+    """Build a native QED ``Operator`` (C++ matvec) from a SpinHalfOperator.
+
+    qed >= 0.6: ``Operator(num_sites)`` (sites are spin-1/2; the ``spin`` argument is gone), a set
+    bit is spin UP -- the operator codes keep their physical meaning, so spectra and thermodynamics
+    are unchanged by that convention."""
+    from qed import Operator, OP_SPLUS, OP_SMINUS
+    from qed import OP_SZ as Q_SZ
     code = {OP_SP: OP_SPLUS, OP_SM: OP_SMINUS, OP_SZ: Q_SZ}
-    qop = Operator(int(op.num_sites), 0.5)
+    qop = Operator(int(op.num_sites))
     for (o, site, c) in op.single:
         qop.add_one_body(code[int(o)], int(site), complex(c))
     for (o1, s1, o2, s2, c) in op.two:
@@ -33,25 +37,25 @@ def spinhalf_to_qed(op: SpinHalfOperator):
 
 
 def _oftlm_single(qop, T: np.ndarray, num_exact: int, num_samples: int,
-                  krylov_dim: int, random_seed: int):
-    """One OFTLM run -> (E, C, S) arrays on grid ``T``."""
-    from qed import _core
+                  krylov_dim: int, random_seed: int, use_symmetry: bool = True):
+    """One OFTLM run -> (E, C, S) arrays on grid ``T`` (cluster totals, k_B = 1).
 
-    opts = _core.ThermalOptions()
-    opts.method      = _core.ThermalMethod.OFTLM
-    opts.num_exact   = int(num_exact)
-    opts.num_samples = int(num_samples)
-    opts.krylov_dim  = int(krylov_dim)
-    # Explicit inverse-temperature grid -> the result temperatures are exactly
-    # 1/betas in the same order (the FTLM/OFTLM kernel preserves beta ordering).
-    opts.betas       = [1.0 / float(t) for t in T]
-    opts.random_seed = int(random_seed)
+    qed >= 0.5: OFTLM is ``qed.thermal(method="ftlm", exact_states=N_V)``. With ``use_symmetry``
+    every symmetry block is sampled on its own (``samples`` vectors and ``N_V`` exact lowest states
+    PER BLOCK, recombined with the multiplicities) -- a better estimator than the old full-space
+    run at the same budget; ``use_symmetry=False`` is the old one-block run."""
+    import qed
 
-    res = _core.workflows_thermal(qop, opts)
-    td  = res.thermo
-    E = np.asarray(td.energy, dtype=np.float64)
-    C = np.asarray(td.specific_heat, dtype=np.float64)
-    S = np.asarray(td.entropy, dtype=np.float64)
+    sym = qed.Symmetry.auto() if use_symmetry else qed.Symmetry.none()
+    res = qed.thermal(qop, [float(t) for t in T], method="ftlm", sym=sym,
+                      samples=int(num_samples), krylov=int(krylov_dim),
+                      exact_states=int(num_exact), seed=int(random_seed))
+    Tout = np.asarray(res.T, dtype=np.float64)
+    if Tout.shape != T.shape or not np.allclose(Tout, T, rtol=1e-12, atol=0):
+        raise RuntimeError("qed.thermal returned a different temperature grid than requested")
+    E = np.asarray(res.E, dtype=np.float64)
+    C = np.asarray(res.C, dtype=np.float64)
+    S = np.asarray(res.entropy, dtype=np.float64)
     return E, C, S
 
 

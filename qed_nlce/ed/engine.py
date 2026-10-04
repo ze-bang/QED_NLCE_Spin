@@ -1,35 +1,31 @@
-"""The clean dense-ED engine: ONE symmetry resolution, ONE feasibility
-plan, ONE solve call -- all on the QED library.
+"""The dense-ED engine: ONE symmetry resolution, ONE feasibility plan, ONE solve call -- all on
+the QED_Spin library (qed >= 0.7: five verbs over one ``qed.Symmetry``).
 
-This module replaces the retired ``qed_bridge`` two-lane dispatch and the
-router's duplicate pure-Python symmetry estimates. The contract:
+* :func:`resolve_cluster_symmetry` -- a single detection point. One memoised
+  ``qed.find_symmetries`` call yields a ``qed.Symmetries`` (the closed abelian group, normal in
+  the spatial group, plus one residue per coset, so the little-group engine keeps the WHOLE point
+  group), and ``_core.sectors.sz_content`` the Sz content (U(1), Sz parity, neither). The router
+  and the solver both consume this one object; they cannot disagree.
 
-* :func:`resolve_cluster_symmetry` -- a single detection point. One
-  (memoised, clique-budgeted) ``qed.find_symmetries`` call yields the
-  spatial :class:`~qed.discovery.GeneratorSet` -- abelian generators PLUS
-  the non-abelian residue as ``star_perms``, so QED's factorized
-  little-group lane keeps the WHOLE point group -- and one
-  ``_core.detect_hamiltonian_symmetries`` call yields the conserved-
-  quantity flags (U(1) Sz, native Sz-parity, spin flip, time reversal).
-  The router and the solver both consume this one object; they can no
-  longer disagree.
+* :func:`plan_exact_solve` -- block-aware feasibility of the exact full-spectrum tier. The largest
+  dense block is bounded RIGOROUSLY from above, with no solve: every momentum sector of the
+  abelian group A has dimension
 
-* :func:`plan_exact_solve` -- block-aware feasibility of the exact
-  full-spectrum tier. The cheap bound is the Burnside estimate
-  ``sector / |A|`` with the ACTUAL closed abelian group size; when that
-  is borderline against the caller's limits, the REAL block plan is read
-  from ``_core.little_group_full_spectrum(..., plan_only=True)``
-  (``max(dim_k0)`` over the stars) instead of guessing.
+      dim_k = |A|^-1 sum_a chi_k(a)* tr_V(U_a)  <=  |A|^-1 sum_a |tr_V(U_a)|,
 
-* :func:`full_spectrum` -- one ``qed.full_spectrum`` call with the
-  resolved GeneratorSet and every discrete toggle on ``"auto"``: U(1)-Sz
-  (or native Sz-parity) blocking, spatial abelian momentum sectors, the
-  non-abelian little-group projection, spin-flip transport half-sweep,
-  and time-reversal folds all engage inside QED. No small-N Python lane,
-  no |Aut| probe, no raw generator lists.
+  and tr_V(U_a) on an Sz sector (parity half, full space) is read from a's cycle type: the
+  coefficient of x^n_up in prod_cycles (1 + x^len) (the parity-filtered sum, or 2^#cycles). A
+  group sector of a little group is never larger than its star's momentum sector, and the spin
+  flip only splits blocks further, so the bound holds for every block the engine builds. (qed 0.5
+  retired the ``plan_only`` probe the previous version used; this bound is exact arithmetic and
+  costs microseconds.)
 
-The pure-Python solver (``tests/oracle/``) remains the correctness
-oracle for the parity suite; nothing here calls it.
+* :func:`full_spectrum` -- one ``qed.spectrum`` call with the resolved ``Symmetries`` and every
+  discrete toggle on ``"auto"``: Sz (or Sz parity) sectors, momenta, the non-abelian little-group
+  irreps, the spin flip and the antiunitary folds all engage inside QED. The result's
+  ``energies`` repeat each level by its multiplicity, so their count must be 2^N -- checked.
+
+The pure-Python solver (``tests/oracle/``) remains the correctness oracle; nothing here calls it.
 """
 from __future__ import annotations
 
@@ -44,24 +40,37 @@ import numpy as np
 __all__ = [
     "ClusterSymmetry",
     "ExactPlan",
+    "QED_MIN_VERSION",
     "resolve_cluster_symmetry",
     "plan_exact_solve",
     "full_spectrum",
+    "max_block_bound",
 ]
+
+#: The engine targets the qed >= 0.7 surface (qed.spectrum / qed.Symmetry / qed.Symmetries).
+QED_MIN_VERSION = (0, 7, 0)
 
 
 @dataclass(frozen=True)
 class ClusterSymmetry:
-    """Everything the router and solver need to know about one cluster's
-    symmetry, resolved once."""
+    """Everything the router and solver need to know about one cluster's symmetry, resolved once."""
 
-    gens: Optional[object]      # qed.discovery.GeneratorSet (with star_perms) or None
+    spatial: Optional[object]   # qed.Symmetries (abelian group + residues) or None
     sz_conserved: bool          # U(1) Sz
-    sz_parity: bool             # every term shifts Sz by an even amount
-    spin_flip: bool             # [H, prod_i sigma^x_i] = 0
-    time_reversal: bool         # antiunitary T -> real-arithmetic blocks
-    abelian_size: int           # |A| of the closed abelian core (>= 1)
-    num_star_perms: int         # retained non-abelian residue size
+    sz_parity: bool             # every term shifts Sz by an even amount (and not U(1))
+    real: bool                  # every coefficient real -> K folds, real dense blocks
+    abelian_size: int           # |A| of the closed abelian group (>= 1)
+    num_residues: int           # cosets of A in the spatial group, beside A itself
+    diagnostics: tuple = ()     # (code, message) pairs from find_symmetries
+
+    # Backward-compatible names used by callers and logs of the previous engine.
+    @property
+    def num_star_perms(self) -> int:
+        return self.num_residues
+
+    @property
+    def time_reversal(self) -> bool:
+        return self.real
 
 
 @dataclass(frozen=True)
@@ -70,9 +79,9 @@ class ExactPlan:
 
     feasible: bool
     sector: int                 # largest raw (Sz | parity | full) sector
-    max_block: int              # largest dense block (estimate or exact)
-    block_exact: bool           # True when plan_only supplied max_block
-    is_real: bool               # real dtype (time reversal) vs complex
+    max_block: int              # rigorous upper bound on the largest dense block
+    block_exact: bool           # True: max_block is the cycle-type bound (always, since qed 0.7)
+    is_real: bool               # real dtype (K) vs complex
     need_bytes: int
     reason: str
 
@@ -88,77 +97,107 @@ def _mem_available_bytes() -> int:
     return 8 << 30  # conservative fallback
 
 
-def resolve_cluster_symmetry(qop, *, verbose: bool = False) -> ClusterSymmetry:
-    """ONE symmetry-resolution call per cluster (results are memoised on
-    the operator's term content inside ``qed.find_symmetries``)."""
+def _qed():
+    """Import qed and refuse a build older than the surface this engine is written for."""
     import qed
+    ver = tuple(int(x) for x in str(getattr(qed, "__version__", "0")).split(".")[:3] if x.isdigit())
+    if ver < QED_MIN_VERSION or not all(hasattr(qed, a) for a in ("spectrum", "Symmetry", "Symmetries",
+                                                                   "find_symmetries", "thermal")):
+        raise ImportError(
+            f"qed {getattr(qed, '__version__', '?')} at {qed.__file__} is too old for this engine "
+            f"(needs >= {'.'.join(map(str, QED_MIN_VERSION))}: qed.spectrum / qed.Symmetry). Pin a "
+            "QED_Spin >= 0.7 build via QED_PYTHONPATH (e.g. qed_builds/main-<sha>/python).")
+    return qed
+
+
+def _is_real(qop) -> bool:
+    """Every canonical coefficient real (relative to the largest): H real in the Sz basis -> K."""
+    terms = qop.terms()
+    if not terms:
+        return True
+    cs = np.array([complex(t[0]) for t in terms])
+    return bool(np.max(np.abs(cs.imag)) <= 1e-10 * max(np.max(np.abs(cs)), 1e-300))
+
+
+def resolve_cluster_symmetry(qop, *, verbose: bool = False) -> ClusterSymmetry:
+    """ONE symmetry-resolution call per cluster (``qed.find_symmetries`` memoises on the
+    operator's term content)."""
+    qed = _qed()
     from qed import _core
 
-    try:
-        flags = dict(_core.detect_hamiltonian_symmetries(qop))
-    except Exception:  # pragma: no cover - detection must never abort a run
-        flags = {}
-    u1 = bool(flags.get("u1", False))
-    parity = bool(flags.get("sz_parity", False))
-    flip = bool(flags.get("spin_flip", False))
-    trev = bool(flags.get("time_reversal", False))
+    content = _core.sectors.sz_content(qop)
+    u1 = content == _core.sectors.SzContent.U1
+    parity = content == _core.sectors.SzContent.Parity
 
-    gens = None
+    spatial, diags = None, ()
     try:
-        report = qed.find_symmetries(qop, verbose=verbose)
-        gens = report.full_set
-        if gens is not None and not getattr(gens, "generators", None):
-            gens = None
+        found = qed.find_symmetries(qop, verbose=verbose)
+        diags = tuple(tuple(d) for d in getattr(found, "diagnostics", []) or [])
+        if len(found.abelian) > 1 or len(found.residues) > 0:
+            spatial = found
     except ImportError:
-        # pynauty/networkx missing: no spatial projection, flags still count.
-        gens = None
+        # pynauty missing: no spatial projection, the Sz/flip/fold toggles still apply.
+        spatial = None
 
-    ab = int(getattr(gens, "group_size", 1) or 1) if gens is not None else 1
-    stars = len(getattr(gens, "star_perms", []) or []) if gens is not None else 0
-    return ClusterSymmetry(
-        gens=gens, sz_conserved=u1, sz_parity=parity, spin_flip=flip,
-        time_reversal=trev, abelian_size=max(1, ab), num_star_perms=stars,
-    )
-
-
-def _abelian_and_residues(cs: ClusterSymmetry, n: int):
-    """(A_elements, residues) for the factorized engine, mirroring what
-    qed.full_spectrum's projection lane will actually use."""
-    from qed.symmetry import close_group, split_nonabelian      # public since WP13
-
-    if cs.gens is None:
-        return [list(range(n))], []
-    split = split_nonabelian(cs.gens)
-    if isinstance(split, str):
-        # Pure-abelian (no residue) or over-cap: close the generators.
-        A = close_group([list(g) for g in cs.gens.generators])
-        if A is None:
-            return [list(range(n))], []
-        return [list(a) for a in A], []
-    return split
+    ab = len(spatial.abelian) if spatial is not None else 1
+    res = len(spatial.residues) if spatial is not None else 0
+    return ClusterSymmetry(spatial=spatial, sz_conserved=bool(u1), sz_parity=bool(parity),
+                           real=_is_real(qop), abelian_size=max(1, ab), num_residues=res,
+                           diagnostics=diags)
 
 
-def plan_exact_solve(qop, cs: ClusterSymmetry, options, *,
-                     log_tag: str = "engine") -> ExactPlan:
+def _cycle_lengths(perm) -> list:
+    n = len(perm); seen = [False] * n; out = []
+    for i in range(n):
+        if not seen[i]:
+            L, j = 0, i
+            while not seen[j]:
+                seen[j] = True; j = perm[j]; L += 1
+            out.append(L)
+    return out
+
+
+def _trace_on_subspace(perm, n: int, n_up: int, parity: bool) -> int:
+    """tr(U_perm) on the Sz sector n_up (n_up >= 0), on the even-parity half (parity), or on the
+    full space: the number of basis states the permutation fixes there."""
+    cyc = _cycle_lengths(perm)
+    if n_up < 0 and not parity:
+        return 1 << len(cyc)
+    poly = np.zeros(n + 1, dtype=object); poly[0] = 1
+    for L in cyc:                                   # multiply by (1 + x^L)
+        new = poly.copy()
+        new[L:] = new[L:] + poly[:n + 1 - L]
+        poly = new
+    if n_up >= 0:
+        return int(poly[n_up])
+    return int(sum(poly[0::2]))                     # even-parity half (the other half is alike or larger by <= |A|)
+
+
+def max_block_bound(cs: ClusterSymmetry, n: int) -> int:
+    """Rigorous upper bound on the largest block the engine builds (see module docstring)."""
+    n_up = n // 2 if cs.sz_conserved else -1
+    if cs.spatial is None:
+        return comb(n, n_up) if n_up >= 0 else ((1 << n) // 2 if cs.sz_parity else 1 << n)
+    A = [list(a) for a in cs.spatial.abelian]
+    tot = sum(abs(_trace_on_subspace(a, n, n_up, cs.sz_parity and not cs.sz_conserved)) for a in A)
+    bound = -(-tot // len(A))                       # ceil
+    if cs.sz_parity and not cs.sz_conserved:
+        # the odd half: tr_odd = tr_full - tr_even; take the larger of the two halves' bounds
+        tot_odd = sum(abs(_trace_on_subspace(a, n, -1, False) - _trace_on_subspace(a, n, -1, True)) for a in A)
+        bound = max(bound, -(-tot_odd // len(A)))
+    return int(max(1, bound))
+
+
+def plan_exact_solve(qop, cs: ClusterSymmetry, options, *, log_tag: str = "engine") -> ExactPlan:
     """Block-aware feasibility of the EXACT full-spectrum tier.
 
-    The raw Hilbert dimension is the wrong gate: what the dense
-    eigensolver actually faces is the largest SYMMETRY BLOCK --
-    C(N, N/2) for Sz-conserving models (2^N / 2 under native Sz-parity,
-    2^N otherwise), divided by the spatial reduction, in real arithmetic
-    when time reversal holds. Deep NLCE orders are noise-dominated under
-    any stochastic solver (weight cancellation ~ (J/T)^n against a flat
-    ~1e-3 sample error), so every cluster that CAN be exact MUST be --
-    this plan pushes the exact tier to the true hardware limit.
-
-    Two-stage block bound: the Burnside estimate ``sector / |A|`` when it
-    is decisive against the caller's limits; the REAL star plan
-    (``little_group_full_spectrum(..., plan_only=True)``, ``max(dim_k0)``)
-    when the estimate is within a factor of 4 of a limit -- exactly the
-    regime where an ~|A|-fold guess admits or rejects the wrong clusters.
+    The raw Hilbert dimension is the wrong gate: what the dense eigensolver faces is the largest
+    SYMMETRY BLOCK -- C(N, N/2) for Sz-conserving models (2^N / 2 under Sz parity, 2^N
+    otherwise), divided by the spatial reduction, in real arithmetic when H is real. Deep NLCE
+    orders are noise-dominated under any stochastic solver, so every cluster that CAN be exact MUST
+    be: the plan uses a rigorous upper bound on the largest block (:func:`max_block_bound`), never
+    an average.
     """
-    from qed import _core
-
     n = int(qop.num_sites)
     if cs.sz_conserved:
         sector = comb(n, n // 2)
@@ -166,106 +205,48 @@ def plan_exact_solve(qop, cs: ClusterSymmetry, options, *,
         sector = (1 << n) // 2
     else:
         sector = 1 << n
-
-    block = max(1, sector // cs.abelian_size)
-    block_exact = False
-
+    t0 = time.monotonic()
+    block = max_block_bound(cs, n)
     limit = int(getattr(options, "exact_max_block", 120_000))
     sector_limit = int(getattr(options, "exact_max_sector", 800_000))
     avail = _mem_available_bytes()
-    bytes_per = (8 if cs.time_reversal else 16) * 1.25
-
-    def _need(b: int) -> int:
-        return int(b * b * bytes_per)
-
-    def _refine_worthwhile(b: int) -> bool:
-        # The Burnside estimate is the AVERAGE block; the true max is
-        # always >= it, so an over-limit estimate is already a certain
-        # rejection -- never pay the plan for one. Refine only when the
-        # estimate passes a limit but the max (which the estimate can
-        # understate by up to ~|A|) could still overshoot it: within 4x
-        # below the block cap or the RAM bound.
-        if b > limit or _need(b) > 0.8 * avail:
-            return False
-        return (b * 4 > limit) or (_need(b * 4) > 0.8 * avail)
-
-    if (cs.gens is not None and sector <= sector_limit
-            and _refine_worthwhile(block)):
-        try:
-            A, residues = _abelian_and_residues(cs, n)
-            t0 = time.monotonic()
-            plan = dict(_core.little_group_full_spectrum(
-                qop, A, residues,
-                n_up=(n // 2 if cs.sz_conserved else -1),
-                sz_parity=(0 if (cs.sz_parity and not cs.sz_conserved)
-                           else -1),
-                spin_flip=-1, time_reversal=-1, plan_only=True))
-            dims = [int(st["dim_k0"]) for st in plan.get("stars", [])]
-            if dims:
-                block = max(dims)
-                block_exact = True
-                logging.info(
-                    "[%s] plan_only block refinement: %.1fs, "
-                    "max star dim %s (Burnside estimate was %s)",
-                    log_tag, time.monotonic() - t0, f"{block:,}",
-                    f"{max(1, sector // cs.abelian_size):,}")
-        except Exception as exc:  # estimate remains authoritative
-            logging.info("[%s] plan_only refinement unavailable (%s); "
-                         "using the Burnside estimate", log_tag, exc)
-
-    need = _need(block)
-    ok = (block <= limit and sector <= sector_limit
-          and need <= 0.8 * avail)
+    bytes_per = (8 if cs.real else 16) * 1.25
+    need = int(block * block * bytes_per)
+    ok = block <= limit and sector <= sector_limit and need <= 0.8 * avail
     reason = (
-        f"N={n} sz_conserved={cs.sz_conserved} sz_parity={cs.sz_parity} "
-        f"sector={sector:,} |A|={cs.abelian_size} "
-        f"residue={cs.num_star_perms} block{'=' if block_exact else '~'}"
-        f"{block:,} {'real' if cs.time_reversal else 'complex'} "
-        f"need~{need / 2**30:.1f} GB avail~{avail / 2**30:.1f} GB "
-        f"exact_max_block={limit} exact_max_sector={sector_limit}"
+        f"N={n} sz_conserved={cs.sz_conserved} sz_parity={cs.sz_parity} sector={sector:,} "
+        f"|A|={cs.abelian_size} residues={cs.num_residues} block<={block:,} "
+        f"{'real' if cs.real else 'complex'} need~{need / 2**30:.1f} GB avail~{avail / 2**30:.1f} GB "
+        f"exact_max_block={limit} exact_max_sector={sector_limit} "
+        f"(bound {1e3 * (time.monotonic() - t0):.1f} ms)"
     )
-    logging.info("[%s] exact-tier plan: %s -> %s", log_tag, reason,
-                 "EXACT" if ok else "OFTLM")
-    return ExactPlan(feasible=ok, sector=sector, max_block=block,
-                     block_exact=block_exact, is_real=cs.time_reversal,
-                     need_bytes=need, reason=reason)
+    logging.info("[%s] exact-tier plan: %s -> %s", log_tag, reason, "EXACT" if ok else "OFTLM")
+    return ExactPlan(feasible=ok, sector=sector, max_block=block, block_exact=True,
+                     is_real=cs.real, need_bytes=need, reason=reason)
 
 
-def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu",
-                  point_group: str = "auto",
+def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group: str = "auto",
                   log_tag: str = "engine") -> np.ndarray:
-    """Complete sorted eigenvalue spectrum via ONE ``qed.full_spectrum``
-    call carrying the full resolved symmetry.
-
-    ``cs.gens`` is a GeneratorSet whose ``star_perms`` carry the
-    non-abelian residue, so high-|Aut| clusters ride the factorized
-    little-group lane; U(1)-Sz / native Sz-parity, the flip-transport
-    half-sweep, and time-reversal folds auto-engage inside the verb (a
-    trivial spatial group takes the Sz/parity-blocked sweep, never a
-    plain 2^N dense build). ``point_group`` follows the qed contract
-    ("auto" projects where the lane accepts, "off" keeps the abelian
-    rep lane with folds).
-    """
-    import qed
-
+    """Complete sorted eigenvalue spectrum via ONE ``qed.spectrum`` call carrying the resolved
+    symmetry. ``point_group``: ``"auto"`` keeps the residues (little-group irreps), ``"off"``
+    only the abelian part (the momenta); Sz / parity, the spin flip and the antiunitary folds are
+    on ``"auto"`` either way."""
+    qed = _qed()
     n = int(qop.num_sites)
+    pg = str(point_group).lower()
+    if pg not in ("auto", "off", "on", "true", "false"):
+        raise ValueError(f"point_group must be 'auto' or 'off', got {point_group!r}")
+    sym = qed.Symmetry(spatial=cs.spatial, sz="auto", spin_flip="auto", time_reversal="auto",
+                       point_group=pg in ("auto", "on", "true"))
     t0 = time.monotonic()
-    res = qed.full_spectrum(
-        qop, symmetry=cs.gens, spin_flip="auto", time_reversal="auto",
-        point_group=point_group, device=device,
-    )
-    evals = np.sort(np.asarray(res.eigenvalues, dtype=np.float64))
+    res = qed.spectrum(qop, sym=sym, device=device)
+    evals = np.sort(np.asarray(res.energies, dtype=np.float64))
     expected = 1 << n
     if evals.shape[0] != expected:
         raise RuntimeError(
-            f"[{log_tag}] qed.full_spectrum returned {evals.shape[0]} "
-            f"eigenvalues for N={n} sites, expected {expected} (2**N) -- "
-            "symmetry reduction dropped or duplicated states."
-        )
-    logging.info(
-        "[%s] N=%d exact spectrum via qed.full_spectrum "
-        "(|A|=%d, residue=%d, point_group=%s): %d eigenvalues, %.2fs",
-        log_tag, n, cs.abelian_size, cs.num_star_perms, point_group,
-        evals.shape[0], time.monotonic() - t0,
-    )
+            f"[{log_tag}] qed.spectrum returned {evals.shape[0]} eigenvalues for N={n} sites, "
+            f"expected {expected} (2**N) -- symmetry reduction dropped or duplicated states.")
+    logging.info("[%s] N=%d exact spectrum via qed.spectrum (|A|=%d, residues=%d, point_group=%s, "
+                 "time_reversal=%s): %d eigenvalues, %.2fs", log_tag, n, cs.abelian_size,
+                 cs.num_residues, pg, res.time_reversal, evals.shape[0], time.monotonic() - t0)
     return evals

@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Optional
@@ -141,7 +142,8 @@ def _atomic_copy_tree(src: str, dst: str) -> None:
 def cache_budget_from_env() -> tuple:
     """Read the automatic-eviction budget from the environment.
 
-    Returns ``(max_bytes, max_age_days)``, either of which may be None.
+    Returns ``(max_bytes, max_age_days, max_entries)``, any of which may
+    be None.
 
     On an HPC cluster the cache lands in ``$HOME/.cache`` unless
     ``$QED_NLCE_CACHE`` says otherwise, and ``$HOME`` is usually the
@@ -149,6 +151,13 @@ def cache_budget_from_env() -> tuple:
     (cluster, parameter point), so an unbounded cache is what fills the
     quota -- set ``QED_NLCE_CACHE_MAX_GB`` (and point
     ``QED_NLCE_CACHE`` at scratch) to keep a job self-limiting.
+
+    A byte budget alone is NOT enough on a parallel filesystem: cluster
+    caches are many small files, so a 60-job NLCE array can exhaust a
+    1e6-inode quota while sitting far under 50 GB (observed 2026-09-09,
+    1.17e6 files on /scratch, which killed unrelated jobs at submission
+    with EDQUOT). ``QED_NLCE_CACHE_MAX_ENTRIES`` bounds the entry count
+    so the cache is self-limiting in inodes as well as bytes.
     """
     max_bytes = None
     raw = os.environ.get("QED_NLCE_CACHE_MAX_GB")
@@ -165,7 +174,18 @@ def cache_budget_from_env() -> tuple:
         except ValueError:
             logging.warning(
                 "[cache] ignoring bad QED_NLCE_CACHE_MAX_AGE_DAYS=%r", raw)
-    return max_bytes, max_age
+    max_entries = None
+    raw = os.environ.get("QED_NLCE_CACHE_MAX_ENTRIES")
+    if raw:
+        try:
+            max_entries = int(float(raw))
+            if max_entries < 0:
+                raise ValueError(raw)
+        except ValueError:
+            logging.warning(
+                "[cache] ignoring bad QED_NLCE_CACHE_MAX_ENTRIES=%r", raw)
+            max_entries = None
+    return max_bytes, max_age, max_entries
 
 
 def default_cache_dir() -> str:
@@ -272,6 +292,15 @@ def canonical_cluster_hash(cluster_file: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _qed_api() -> str:
+    """major.minor of the importable qed build ("unknown" without one)."""
+    try:
+        import qed
+        return ".".join(str(qed.__version__).split(".")[:2])
+    except Exception:  # noqa: BLE001 - the key must be computable without qed
+        return "unknown"
+
+
 @dataclass
 class EigenvalueCacheKey:
     """Inputs that must match for an eigenvalue cache hit.
@@ -296,7 +325,7 @@ class EigenvalueCacheKey:
     temp_max: float
     temp_bins: int
     # Dense/OFTLM dispatch threshold + OFTLM quality knobs: these decide
-    # which solver tier actually ran (qed.full_spectrum vs stochastic
+    # which solver tier actually ran (qed.spectrum vs stochastic
     # OFTLM) and, within OFTLM, its statistical accuracy. Omitting them
     # let a cache built with a stale --oftlm_cutoff/--oftlm_num_exact
     # silently serve a result computed by the OTHER tier, or by a less
@@ -320,7 +349,12 @@ class EigenvalueCacheKey:
     # C++ operator ingestion, new OFTLM seed derivation). Adding these
     # fields changes every digest -> ONE loud full invalidation instead
     # of silently replaying results computed under the old policy.
-    ed_engine: str = "qed-engine-v2"
+    # v3 (2026-10): the engine ported to qed >= 0.7 (qed.spectrum over a qed.Symmetries,
+    # FTLM-with-exact-states OFTLM sampled per symmetry block, cycle-type block bound).
+    ed_engine: str = "qed-engine-v3"
+    # major.minor of the qed build that computed the entry: a later API generation (whose
+    # sector engine or sampling could change a stochastic result) never replays this one.
+    qed_api: str = "unknown"
     point_group: str = "auto"
     # Routing policy: False (default) = EXACT-ONLY (over-cap clusters warn
     # and solve exactly); True = stochastic OFTLM fallback for over-cap
@@ -402,7 +436,8 @@ class EigenvalueCache:
         # Automatic eviction. Scanning on every store would be O(entries)
         # per store, so only check periodically -- the budget is a ceiling
         # to stay under, not a byte-exact cap.
-        self._max_bytes, self._max_age_days = cache_budget_from_env()
+        (self._max_bytes, self._max_age_days,
+         self._max_entries) = cache_budget_from_env()
         self._stores_since_check = 0
         self._bytes_since_check = 0
         self._check_every = 32
@@ -449,6 +484,7 @@ class EigenvalueCache:
             hamiltonian_content_hash=ham_hash,
             point_group=str(getattr(options, "point_group", "auto")),
             oftlm_fallback=bool(getattr(options, "oftlm_fallback", False)),
+            qed_api=_qed_api(),
         )
 
     # ----- on-disk layout -----
@@ -564,7 +600,8 @@ class EigenvalueCache:
         eviction is always safe. Failures here must never take down the
         run that produced the entry, hence the broad guard.
         """
-        if self._max_bytes is None and self._max_age_days is None:
+        if (self._max_bytes is None and self._max_age_days is None
+                and self._max_entries is None):
             return
         self._stores_since_check += 1
         self._bytes_since_check += max(0, int(written_bytes))
@@ -581,7 +618,8 @@ class EigenvalueCache:
         try:
             r = prune_cache(self.cache_dir,
                             max_age_days=self._max_age_days,
-                            max_bytes=self._max_bytes)
+                            max_bytes=self._max_bytes,
+                            max_entries=self._max_entries)
             if r["entries_removed"]:
                 logging.info(
                     "[cache] auto-evicted %d entries (%.1f MB); "
@@ -591,6 +629,41 @@ class EigenvalueCache:
                 )
         except Exception as e:                      # never break the run
             logging.warning("[cache] auto-eviction failed: %s", e)
+
+    def enforce_budget(self, min_interval_s: float = 1800.0) -> None:
+        """Enforce the eviction budget once, from the process that owns the run.
+
+        ``_maybe_enforce_budget`` counts stores on ONE cache object, but the parallel and MPI ED
+        paths build a fresh object per cluster job (``workflow._ed_worker`` and
+        ``_run_ed_mpi._run_one``), each storing a single entry -- so the per-object counter never
+        reached ``_check_every`` and no budget was ever applied: on 2026-09-23 the cache held
+        316,822 entries (633,641 files) against QED_NLCE_CACHE_MAX_ENTRIES=4000. The workflow now
+        calls this once after the ED step. A marker file throttles it to one scan per
+        ``min_interval_s`` so concurrent runs sharing a cache do not all rescan it together.
+        """
+        if not self.enabled or (self._max_bytes is None and self._max_age_days is None
+                                and self._max_entries is None):
+            return
+        marker = os.path.join(self.cache_dir, ".last_budget_check")
+        try:
+            if os.path.exists(marker) and time.time() - os.path.getmtime(marker) < min_interval_s:
+                return
+            os.makedirs(self.cache_dir, exist_ok=True)
+            with open(marker, "a"):
+                pass
+            os.utime(marker, None)
+            r = prune_cache(self.cache_dir,
+                            max_age_days=self._max_age_days,
+                            max_bytes=self._max_bytes,
+                            max_entries=self._max_entries)
+            logging.info(
+                "[cache] budget enforced: %d of %d entries removed (%d files, %.1f MB); "
+                "%.1f MB remain in %s",
+                r["entries_removed"], r["entries_before"], r["files_removed"],
+                r["bytes_removed"] / 1024 ** 2, r["bytes_after"] / 1024 ** 2, self.cache_dir,
+            )
+        except Exception as e:                      # never break the run
+            logging.warning("[cache] budget enforcement failed: %s", e)
 
 
 class SubclusterCache:
@@ -828,13 +901,18 @@ def cache_stats(cache_dir: Optional[str] = None) -> dict:
 def prune_cache(cache_dir: Optional[str] = None, *,
                 max_age_days: Optional[float] = None,
                 max_bytes: Optional[int] = None,
+                max_entries: Optional[int] = None,
                 dry_run: bool = False) -> dict:
-    """Evict cache entries by age, then by total size (coldest first).
+    """Evict by age, then total size, then entry count (coldest first).
 
     ``max_age_days`` drops every entry untouched for longer than that.
-    ``max_bytes`` then evicts coldest-first until the cache fits. Both
-    are optional; with neither set this reports what it would do and
-    changes nothing.
+    ``max_bytes`` then evicts coldest-first until the cache fits.
+    ``max_entries`` then evicts coldest-first until at most that many
+    entries remain -- the inode counterpart of ``max_bytes``, needed
+    because cluster caches are many small files and can exhaust a
+    filesystem's file quota long before its byte quota. All three are
+    optional; with none set this reports what it would do and changes
+    nothing.
 
     Returns a summary dict. Safe by construction: every entry is
     content-addressed and rebuilt on the next miss.
@@ -861,6 +939,18 @@ def prune_cache(cache_dir: Optional[str] = None, *,
             doomed.append(e)
             reasons[id(e)] = "over size budget"
             running -= e.size
+
+    if max_entries is not None:
+        doomed_ids = {id(e) for e in doomed}
+        kept = [e for e in entries if id(e) not in doomed_ids]
+        surviving = len(kept)
+        # Coldest first, exactly as for the size budget.
+        for e in sorted(kept, key=lambda x: x.recency):
+            if surviving <= max_entries:
+                break
+            doomed.append(e)
+            reasons[id(e)] = "over entry budget"
+            surviving -= 1
 
     removed_bytes, removed_files, errors = 0, 0, 0
     if not dry_run:

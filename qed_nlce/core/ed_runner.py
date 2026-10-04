@@ -4,7 +4,7 @@ This module used to host the ``./ED`` subprocess bridge
 (``build_ed_command``, ``run_ed_subprocess``, binary discovery).
 Those have been removed: every NLCE pipeline now runs ED in-process
 through :mod:`qed_nlce.core.dense_ed`, which dispatches each cluster
-to ``qed.full_spectrum`` (exact, symmetry-adapted -- abelian and
+to ``qed.spectrum`` (exact, symmetry-adapted -- abelian and
 non-abelian) below ``oftlm_cutoff``, or to matrix-free OFTLM
 (:func:`qed_nlce.ed.oftlm.oftlm_thermodynamics`) above it. What
 remains is the :class:`EDOptions` dataclass that pipelines populate
@@ -26,7 +26,7 @@ class EDOptions:
 
     Pipeline classes construct an ``EDOptions`` per cluster from the
     user's CLI args; the in-process backend translates it into kwargs
-    for :func:`qed.solve` (ground-state methods) or :func:`qed.thermal`
+    for :func:`qed.eigs` (ground-state methods) or :func:`qed.thermal`
     (FTLM / LTLM / KPM_DOS / mTPQ / cTPQ) and dispatches in-process.
     """
 
@@ -46,7 +46,7 @@ class EDOptions:
     krylov_dim: Optional[int] = None
     # Large-cluster OFTLM fallback: clusters whose full Hilbert dimension exceeds
     # ``oftlm_cutoff`` are handled by matrix-free OFTLM (QED) instead of the
-    # exact qed.full_spectrum tier (which applies abelian + non-abelian
+    # exact qed.spectrum tier (which applies abelian + non-abelian
     # symmetry reduction, so it scales well past the raw-dimension naive limit).
     oftlm_cutoff: int = 1 << 18          # 262144 (~18-site full space)
     oftlm_num_exact: int = 16            # N_V low-lying states treated exactly
@@ -72,11 +72,11 @@ class EDOptions:
     # Set True to restore the stochastic OFTLM fallback for over-cap
     # clusters (error bands are still propagated when it runs).
     oftlm_fallback: bool = False
-    device: str = "cpu"                  # qed.full_spectrum backend device
+    device: str = "cpu"                  # qed.spectrum backend device
     # qed point-group routing for the exact tier: "auto" (default)
     # projects through the factorized little-group lane where it accepts
     # and falls back to the abelian rep lane with star/TR/flip folds;
     # "off" keeps the abelian lane; "full" requires projection (raises
-    # with the decline reason). Forwarded to qed.full_spectrum.
+    # with the decline reason). Forwarded to qed.spectrum.
     point_group: str = "auto"
     extra_flags: list[str] = field(default_factory=list)

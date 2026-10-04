@@ -134,7 +134,7 @@ class NLCEWorkflow:
         pipeline: Pipeline,
         args: argparse.Namespace,
     ):
-        # Fail fast: both ED tiers (exact qed.full_spectrum + OFTLM) need
+        # Fail fast: both ED tiers (exact qed.spectrum + OFTLM) need
         # the qed C++ package. Check before any cluster work starts, not
         # lazily on the first large cluster hours into an order-8 run.
         assert_qed_available()
@@ -223,6 +223,11 @@ class NLCEWorkflow:
 
         if use_mpi:
             barrier()
+
+        # The per-store eviction check never fires in the parallel/MPI ED paths (a fresh cache
+        # object per cluster job), so apply the budget once here, from the process owning the run.
+        if rank0 and not self.args.skip_ed:
+            self.eig_cache.enforce_budget()
 
         if rank0:
             if not self.args.skip_nlc:
