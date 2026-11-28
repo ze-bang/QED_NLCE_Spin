@@ -128,19 +128,31 @@ Examples:
   python generate_pyrochlore_clusters.py --max_order 3 --visualize --output_dir ./clusters
         """
     )
-    parser.add_argument('--max_order', type=int, required=True, 
+    parser.add_argument('--max_order', type=int, required=True,
                         help='Maximum order of clusters to generate (number of tetrahedra)')
-    parser.add_argument('--visualize', action='store_true', 
+    parser.add_argument('--visualize', action='store_true',
                         help='Visualize each cluster and save as PNG')
-    parser.add_argument('--lattice_size', type=int, default=0, 
-                        help='Size of finite lattice (default: max_order + 2)')
-    parser.add_argument('--output_dir', type=str, default='.', 
+    parser.add_argument('--output_dir', type=str, default='.',
                         help='Output directory for cluster information')
-    parser.add_argument('--no_pbc', action='store_true',
-                        help='Disable periodic boundary conditions (not recommended)')
     parser.add_argument('--color_sublattice', action='store_true',
                         help='Deduplicate clusters up to sublattice-colour-preserving isomorphism. Required '
-                             'whenever sites are inequivalent: a magnetic field, or sublattice-dependent couplings.')
+                             'whenever the Hamiltonian depends on sublattice labels: a field, Jpmpm != 0 '
+                             '(non-Kramers bond phases), sublattice-dependent couplings or observables.')
+    parser.add_argument('--sublattice_perms', type=str, default='',
+                        help='With --color_sublattice: comma-separated sublattice permutations (images of '
+                             '0123, e.g. "0231,0312") under which the Hamiltonian is invariant; clusters whose '
+                             'colourings differ by one are merged. The geometry computes them '
+                             '(qed_nlce.hamiltonians.pyrochlore.sublattice_symmetries).')
+    parser.add_argument('--no_site_clusters', action='store_true',
+                        help='Omit the order-0 single-site clusters (legacy expansion; its order-1 '
+                             'partial sum counts every site term twice).')
+    parser.add_argument('--legacy_pbc', action='store_true',
+                        help='Use the old periodic-lattice enumeration (slow; includes bonds of tetrahedra '
+                             'outside the cluster). For comparisons only.')
+    parser.add_argument('--lattice_size', type=int, default=0,
+                        help='--legacy_pbc only: size of the periodic lattice (default: max_order + 2)')
+    parser.add_argument('--no_pbc', action='store_true',
+                        help='--legacy_pbc only: disable periodic boundary conditions')
     parser.add_argument('--ycs_details', action='store_true',
                         help='Derive and display the |Emb(s->c)| / |Aut(s)| breakdown '
                              'of every Y_cs via VF2 subgraph enumeration. Purely '
@@ -1022,9 +1034,60 @@ def verify_multiplicities(distinct_clusters, multiplicities, tet_graph):
             print(f"  Cluster {i+1}: {topology}, L_pyro = {mult:.4f} {status}")
 
 
+def _parse_perms(text):
+    perms = []
+    for tok in (text or '').split(','):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if len(tok) != 4 or sorted(tok) != ['0', '1', '2', '3']:
+            raise SystemExit(f"--sublattice_perms: {tok!r} is not a permutation of 0123")
+        perms.append(tuple(int(ch) for ch in tok))
+    return perms
+
+
+def main_infinite(args):
+    """Default path: enumeration on the infinite lattice (qed_nlce.prep.pyrochlore_animals)."""
+    import time
+    try:
+        from qed_nlce.prep.pyrochlore_animals import classify, write_cluster_set
+    except ImportError:  # run as a script from a checkout without the package on sys.path
+        sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+        from qed_nlce.prep.pyrochlore_animals import classify, write_cluster_set
+    mode = 'colored' if args.color_sublattice else 'topology'
+    perms = _parse_perms(args.sublattice_perms) if args.color_sublattice else []
+    if args.sublattice_perms and not args.color_sublattice:
+        raise SystemExit('--sublattice_perms requires --color_sublattice')
+    t0 = time.time()
+    cs = classify(args.max_order, mode=mode, color_perms=perms,
+                  site_clusters=not args.no_site_clusters, progress=print)
+    print(f"Deduplication: {mode}" + (f", merged under {len(cs.perms)} sublattice permutations"
+                                       if mode == 'colored' else ''))
+    for order, cl in sorted(cs.by_order().items()):
+        tot = sum(c.multiplicity for c in cl)
+        print(f"  Order {order}: {len(cl)} cluster(s), sum of L per site = {tot}")
+    output_dir = os.path.join(args.output_dir, f"cluster_info_order_{args.max_order}")
+    write_cluster_set(cs, output_dir)
+    print(f"Cluster files and subclusters_info.txt written to {output_dir} "
+          f"({time.time() - t0:.1f} s)")
+    if args.visualize:
+        viz_dir = os.path.join(output_dir, 'cluster_visualizations')
+        from qed_nlce.prep.pyrochlore_animals import tet_sites
+        for c in cs.classes:
+            if c.order == 0:
+                continue
+            sites = c.sites()
+            vid = {s: i for i, s in enumerate(sites)}
+            tets = [[vid[s] for s in tet_sites(t)] for t in c.rep]
+            visualize_cluster_dual(tets, list(range(len(tets))), c.cid, float(c.multiplicity), viz_dir)
+        print(f"Visualization images saved to {viz_dir}/")
+
+
 def main():
     global _COLOR_SUBLATTICE
     args = parse_arguments()
+    if not args.legacy_pbc:
+        return main_infinite(args)
     _COLOR_SUBLATTICE = bool(args.color_sublattice)
     if _COLOR_SUBLATTICE:
         print("Sublattice-coloured cluster deduplication: ON")

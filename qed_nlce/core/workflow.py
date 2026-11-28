@@ -283,7 +283,7 @@ class NLCEWorkflow:
     # crash later in the pipeline skips the (expensive at order >= 7)
     # regeneration instead of silently redoing all of it.
     def _generation_marker_payload(self) -> dict:
-        return {
+        payload = {
             "geometry": self.geometry.name,
             "max_order": int(self.args.max_order),
             # model selects bond-colored dedup on triangular geometries
@@ -291,6 +291,12 @@ class NLCEWorkflow:
             # sublattice-coloured dedup on the pyrochlore (field / sublattice-dependent couplings)
             "color_sublattice": bool(getattr(self.geometry, "needs_sublattice_coloring", lambda a: False)(self.args)),
         }
+        # Everything else that fixes the cluster set (dedup group, site clusters, generator
+        # version): a cluster directory made for another Hamiltonian symmetry must never be reused.
+        sig = getattr(self.geometry, "generation_signature", None)
+        if sig is not None:
+            payload.update(sig(self.args))
+        return payload
 
     def _step1_clusters(self) -> None:
         logging.info("=" * 80)
