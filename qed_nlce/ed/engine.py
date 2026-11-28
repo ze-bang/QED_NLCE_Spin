@@ -44,6 +44,7 @@ __all__ = [
     "resolve_cluster_symmetry",
     "plan_exact_solve",
     "full_spectrum",
+    "thermal_exact",
     "max_block_bound",
 ]
 
@@ -229,6 +230,45 @@ def plan_exact_solve(qop, cs: ClusterSymmetry, options, *, log_tag: str = "engin
                      is_real=cs.real, need_bytes=need, reason=reason)
 
 
+def _symmetry(qed, cs: ClusterSymmetry, point_group: str):
+    pg = str(point_group).lower()
+    if pg not in ("auto", "off", "on", "true", "false"):
+        raise ValueError(f"point_group must be 'auto' or 'off', got {point_group!r}")
+    return pg, qed.Symmetry(spatial=cs.spatial, sz="auto", spin_flip="auto", time_reversal="auto",
+                            point_group=pg in ("auto", "on", "true"))
+
+
+def thermal_exact(qop, cs: ClusterSymmetry, T, observables=(), *, device: str = "cpu",
+                  point_group: str = "auto", log_tag: str = "engine") -> dict:
+    """Exact thermodynamics AND thermal averages <O>(T) of ``observables`` (native qed operators)
+    on the grid ``T``, from every symmetry block's eigenpairs (``qed.thermal(method="exact")``
+    with the same resolved symmetry as :func:`full_spectrum`). Returns cluster totals
+    ``energy, specific_heat, entropy, free_energy`` and ``observables`` [n_obs, n_T] (real)."""
+    qed = _qed()
+    pg, sym = _symmetry(qed, cs, point_group)
+    t0 = time.monotonic()
+    T = [float(t) for t in T]
+    res = qed.thermal(qop, T, method="exact", sym=sym, device=device,
+                      observables=list(observables) if observables else None)
+    Tout = np.asarray(res.T, dtype=np.float64)
+    if Tout.shape[0] != len(T) or not np.allclose(Tout, T, rtol=1e-12, atol=0):
+        raise RuntimeError(f"[{log_tag}] qed.thermal returned a different temperature grid")
+    O = np.zeros((0, len(T)))
+    if observables:
+        Oc = np.asarray(res.O, dtype=complex)
+        scale = max(1.0, float(np.max(np.abs(Oc.real))) if Oc.size else 1.0)
+        if Oc.size and float(np.max(np.abs(Oc.imag))) > 1e-8 * scale:
+            raise RuntimeError(f"[{log_tag}] thermal average of a Hermitian observable has an "
+                               f"imaginary part {float(np.max(np.abs(Oc.imag))):.3g}")
+        O = Oc.real
+    logging.info("[%s] N=%d exact thermal (|A|=%d, residues=%d, point_group=%s, %d observables): "
+                 "%.2fs", log_tag, int(qop.num_sites), cs.abelian_size, cs.num_residues, pg,
+                 len(observables or ()), time.monotonic() - t0)
+    return {"energy": np.asarray(res.E, float), "specific_heat": np.asarray(res.C, float),
+            "entropy": np.asarray(res.entropy, float), "free_energy": np.asarray(res.F, float),
+            "observables": O, "e0": float(res.e0)}
+
+
 def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group: str = "auto",
                   log_tag: str = "engine") -> np.ndarray:
     """Complete sorted eigenvalue spectrum via ONE ``qed.spectrum`` call carrying the resolved
@@ -237,11 +277,7 @@ def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group:
     on ``"auto"`` either way."""
     qed = _qed()
     n = int(qop.num_sites)
-    pg = str(point_group).lower()
-    if pg not in ("auto", "off", "on", "true", "false"):
-        raise ValueError(f"point_group must be 'auto' or 'off', got {point_group!r}")
-    sym = qed.Symmetry(spatial=cs.spatial, sz="auto", spin_flip="auto", time_reversal="auto",
-                       point_group=pg in ("auto", "on", "true"))
+    pg, sym = _symmetry(qed, cs, point_group)
     t0 = time.monotonic()
     res = qed.spectrum(qop, sym=sym, device=device)
     evals = np.sort(np.asarray(res.energies, dtype=np.float64))

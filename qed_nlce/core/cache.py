@@ -360,6 +360,10 @@ class EigenvalueCacheKey:
     # and solve exactly); True = stochastic OFTLM fallback for over-cap
     # clusters. Decides which tier produced a cached result.
     oftlm_fallback: bool = False
+    # Observables evaluated per cluster (their operators are also covered by the
+    # Hamiltonian-directory content hash); a run with observables stores P(T) curves instead
+    # of a spectrum, so the two must never share an entry.
+    observables: str = ""
 
     def digest(self) -> str:
         payload = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
@@ -485,6 +489,7 @@ class EigenvalueCache:
             point_group=str(getattr(options, "point_group", "auto")),
             oftlm_fallback=bool(getattr(options, "oftlm_fallback", False)),
             qed_api=_qed_api(),
+            observables=",".join(getattr(options, "observables", ()) or ()),
         )
 
     # ----- on-disk layout -----
@@ -700,10 +705,16 @@ class SubclusterCache:
         ]
         if not dats:
             return None
+        # Full file contents, not the site-graph hash alone: clusters with identical site graphs
+        # but different sublattice labels or multiplicities (every sublattice-coloured set has
+        # them) have different subcluster tables, and the table refers to cluster ids.
         h = hashlib.sha256()
         h.update(f"order={order}\n".encode("utf-8"))
         for p in dats:
-            h.update(canonical_cluster_hash(p).encode("ascii"))
+            h.update(os.path.basename(p).encode("utf-8"))
+            h.update(b"\0")
+            with open(p, "rb") as f:
+                h.update(f.read())
             h.update(b"\n")
         return h.hexdigest()[:_HASH_LEN]
 

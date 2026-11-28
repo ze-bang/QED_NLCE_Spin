@@ -37,7 +37,8 @@ def spinhalf_to_qed(op: SpinHalfOperator):
 
 
 def _oftlm_single(qop, T: np.ndarray, num_exact: int, num_samples: int,
-                  krylov_dim: int, random_seed: int, use_symmetry: bool = True):
+                  krylov_dim: int, random_seed: int, use_symmetry: bool = True,
+                  observables=None):
     """One OFTLM run -> (E, C, S) arrays on grid ``T`` (cluster totals, k_B = 1).
 
     qed >= 0.5: OFTLM is ``qed.thermal(method="ftlm", exact_states=N_V)``. With ``use_symmetry``
@@ -49,14 +50,17 @@ def _oftlm_single(qop, T: np.ndarray, num_exact: int, num_samples: int,
     sym = qed.Symmetry.auto() if use_symmetry else qed.Symmetry.none()
     res = qed.thermal(qop, [float(t) for t in T], method="ftlm", sym=sym,
                       samples=int(num_samples), krylov=int(krylov_dim),
-                      exact_states=int(num_exact), seed=int(random_seed))
+                      exact_states=int(num_exact), seed=int(random_seed),
+                      observables=list(observables) if observables else None)
     Tout = np.asarray(res.T, dtype=np.float64)
     if Tout.shape != T.shape or not np.allclose(Tout, T, rtol=1e-12, atol=0):
         raise RuntimeError("qed.thermal returned a different temperature grid than requested")
     E = np.asarray(res.E, dtype=np.float64)
     C = np.asarray(res.C, dtype=np.float64)
     S = np.asarray(res.entropy, dtype=np.float64)
-    return E, C, S
+    O = (np.asarray(res.O, dtype=complex).real if observables
+         else np.zeros((0, T.size)))
+    return E, C, S, O
 
 
 def oftlm_thermodynamics(
@@ -68,6 +72,7 @@ def oftlm_thermodynamics(
     krylov_dim: int = 100,
     random_seed: int = 1,
     num_seeds: int = 2,
+    observables=None,
 ) -> ThermoResult:
     """OFTLM thermodynamics on the exact ``temperatures`` grid (full Hilbert
     space -- no Sz decomposition, so it works for Sz-broken clusters too and
@@ -91,19 +96,20 @@ def oftlm_thermodynamics(
     num_seeds = max(1, int(num_seeds))
     per_seed = max(1, int(num_samples) // num_seeds)
 
-    Es, Cs, Ss = [], [], []
+    Es, Cs, Ss, Os = [], [], [], []
     for k in range(num_seeds):
         # Deterministic, well-separated seed stream.
         seed_k = (int(random_seed) + 0x9E3779B9 * (k + 1)) & 0x7FFFFFFF
         if seed_k == 0:
             seed_k = 1
-        E, C, S = _oftlm_single(qop, T, num_exact, per_seed,
-                                krylov_dim, seed_k)
-        Es.append(E); Cs.append(C); Ss.append(S)
+        E, C, S, O = _oftlm_single(qop, T, num_exact, per_seed,
+                                   krylov_dim, seed_k, observables=observables)
+        Es.append(E); Cs.append(C); Ss.append(S); Os.append(O)
 
     E = np.mean(Es, axis=0)
     C = np.mean(Cs, axis=0)
     S = np.mean(Ss, axis=0)
+    O = np.mean(Os, axis=0)
     std_error = None
     if num_seeds >= 2:
         f = 1.0 / np.sqrt(num_seeds)
@@ -112,8 +118,12 @@ def oftlm_thermodynamics(
             "specific_heat": np.std(Cs, axis=0, ddof=1) * f,
             "entropy":       np.std(Ss, axis=0, ddof=1) * f,
         }
+        if O.shape[0]:
+            std_error["observables"] = np.std(Os, axis=0, ddof=1) * f
 
     F = E - T * S
     with np.errstate(divide="ignore", invalid="ignore"):
         logZ = -F / T
-    return ThermoResult(T, E, C, S, F, logZ, std_error=std_error)
+    res = ThermoResult(T, E, C, S, F, logZ, std_error=std_error)
+    res.observables = O
+    return res

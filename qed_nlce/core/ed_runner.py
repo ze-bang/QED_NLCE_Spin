@@ -79,4 +79,7 @@ class EDOptions:
     # "off" keeps the abelian lane; "full" requires projection (raises
     # with the decline reason). Forwarded to qed.spectrum.
     point_group: str = "auto"
+    # Names of extensive observables whose thermal averages are computed per cluster
+    # (operators in <ham_subdir>/observables/<name>/); empty = eigenvalues only.
+    observables: tuple = ()
     extra_flags: list[str] = field(default_factory=list)

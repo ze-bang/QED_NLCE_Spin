@@ -54,7 +54,7 @@ except ImportError:  # pragma: no cover
 
 from ..ed import thermodynamics, oftlm_thermodynamics
 from ..ed.engine import (full_spectrum, plan_exact_solve,
-                         resolve_cluster_symmetry)
+                         resolve_cluster_symmetry, thermal_exact)
 from ..ed.io import read_qed_operator
 from .ed_runner import EDOptions
 
@@ -213,6 +213,7 @@ def _write_thermo_results(
     num_sites: int,
     hilbert_dim: int,
     method: str = "OFTLM",
+    observable_names=(),
 ) -> None:
     """Write ``ed_results.h5`` with ONLY the P(T) thermodynamic curves.
 
@@ -240,9 +241,18 @@ def _write_thermo_results(
         # Independent-seed resampling errors (stochastic solvers only):
         # the summation kernels use these to decide whether a high-order
         # NLCE weight is signal or amplified sample noise.
-        if getattr(res, "std_error", None):
-            for prop, arr in res.std_error.items():
-                tgrp.create_dataset(f"std_error_{prop}", data=np.asarray(arr))
+        errs = dict(getattr(res, "std_error", None) or {})
+        obs_err = errs.pop("observables", None)
+        for prop, arr in errs.items():
+            tgrp.create_dataset(f"std_error_{prop}", data=np.asarray(arr))
+        O = getattr(res, "observables", None)
+        if observable_names:
+            O = np.asarray(O, dtype=float).reshape(len(observable_names), -1)
+            og = tgrp.create_group("observables")
+            for k, name in enumerate(observable_names):
+                og.create_dataset(name, data=O[k])
+                if obs_err is not None:
+                    og.create_dataset(f"std_error_{name}", data=np.asarray(obs_err)[k])
 
     _atomic_h5_write(h5_path, _write)
 
@@ -287,6 +297,15 @@ def run_ed_in_process(
 
     try:
         qop = read_qed_operator(ham_subdir, int(num_sites))
+        obs_names = tuple(getattr(options, "observables", ()) or ())
+        obs_ops = []
+        for name in obs_names:
+            odir = os.path.join(ham_subdir, "observables", name)
+            if not os.path.isdir(odir):
+                raise FileNotFoundError(
+                    f"observable {name!r} requested but {odir} is missing; rerun the "
+                    "Hamiltonian step with the same --observables")
+            obs_ops.append(read_qed_operator(odir, int(num_sites)))
         hilbert_dim = 1 << int(num_sites)
         cutoff = int(getattr(options, "oftlm_cutoff", 1 << 15))
         # ONE symmetry resolution per cluster: the same ClusterSymmetry
@@ -317,13 +336,29 @@ def run_ed_in_process(
                     "will be noise-dominated).",
                     log_tag, plan.reason,
                 )
-            evals = full_spectrum(
-                qop, cs,
-                device=getattr(options, "device", "cpu"),
-                point_group=str(getattr(options, "point_group", "auto")),
-                log_tag=log_tag,
-            )
-            _write_results(out_subdir, evals, int(num_sites), options)
+            if obs_ops:
+                # Thermal averages need eigenvectors: one exact qed.thermal pass gives E, C, S,
+                # F and every <O>(T) on the run's temperature grid (the summation reads them as
+                # P(T) curves; no eigenvalue list is stored).
+                from ..ed.thermo import ThermoResult
+                T = _temperature_grid(options)
+                r = thermal_exact(qop, cs, T, obs_ops,
+                                  device=getattr(options, "device", "cpu"),
+                                  point_group=str(getattr(options, "point_group", "auto")),
+                                  log_tag=log_tag)
+                res = ThermoResult(T, r["energy"], r["specific_heat"], r["entropy"],
+                                   r["free_energy"], -r["free_energy"] / T,
+                                   observables=r["observables"])
+                _write_thermo_results(out_subdir, res, int(num_sites), hilbert_dim,
+                                      method="EXACT_THERMAL", observable_names=obs_names)
+            else:
+                evals = full_spectrum(
+                    qop, cs,
+                    device=getattr(options, "device", "cpu"),
+                    point_group=str(getattr(options, "point_group", "auto")),
+                    log_tag=log_tag,
+                )
+                _write_results(out_subdir, evals, int(num_sites), options)
         else:
             # Large cluster: matrix-free OFTLM (QED). No eigenvalues -- write the
             # per-cluster P(T) directly on the shared temperature grid.
@@ -351,9 +386,11 @@ def run_ed_in_process(
                 krylov_dim=int(getattr(options, "oftlm_krylov_dim", 100)),
                 random_seed=seed,
                 num_seeds=int(getattr(options, "oftlm_num_seeds", 2)),
+                observables=obs_ops or None,
             )
             _write_thermo_results(out_subdir, res, int(num_sites),
-                                  hilbert_dim, method="OFTLM")
+                                  hilbert_dim, method="OFTLM",
+                                  observable_names=obs_names)
     except Exception as exc:
         logging.error(
             "[%s] in-process dense ED failed: %s", log_tag, exc, exc_info=True

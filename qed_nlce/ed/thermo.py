@@ -32,9 +32,10 @@ class ThermoResult:
         "free_energy",
         "log_Z",
         "std_error",
+        "observables",
     )
 
-    def __init__(self, T, E, C, S, F, logZ, std_error=None):
+    def __init__(self, T, E, C, S, F, logZ, std_error=None, observables=None):
         self.temperatures = T
         self.energy = E
         self.specific_heat = C
@@ -42,6 +43,7 @@ class ThermoResult:
         self.free_energy = F
         self.log_Z = logZ
         self.std_error = std_error
+        self.observables = observables
 
 
 def thermodynamics(

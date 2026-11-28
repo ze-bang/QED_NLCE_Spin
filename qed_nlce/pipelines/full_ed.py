@@ -43,8 +43,15 @@ class FullEDPipeline(Pipeline):
         g.add_argument("--SI_units", action="store_true",
                        help="Convert NLCE-summation output to SI units (J/(mol·K) etc.)")
         g.add_argument("--resummation", type=str, default=None,
-                       help="Resummation method for the triangular summation kernel "
-                            "(default: 'auto' for pyrochlore, 'euler' for triangular)")
+                       help="Resummation written to the main nlc_<prop>.txt curves "
+                            "(default: 'auto' = Euler for pyrochlore, 'euler' for triangular); "
+                            "the pyrochlore kernel always writes Euler, Wynn and bare partial sums too")
+        g.add_argument("--euler_terms", type=int, default=None,
+                       help="Pyrochlore kernel: Euler transform over the last N orders (default 3)")
+        g.add_argument("--wynn_cycles", type=int, default=None,
+                       help="Pyrochlore kernel: at most this many Wynn cycles (default 2)")
+        g.add_argument("--resum_min_order", type=int, default=None,
+                       help="Pyrochlore kernel: lowest order in the resummed sequence (default 1)")
         g.add_argument("--temp_points_file", type=str, default=None,
                        help="File of explicit temperature points (triangular summation only)")
         g.add_argument("--oftlm_cutoff", type=int, default=1 << 18,
@@ -175,6 +182,7 @@ class FullEDPipeline(Pipeline):
             exact_max_sector=getattr(args, "exact_max_sector", 800_000),
             device=getattr(args, "device", "cpu"),
             point_group=getattr(args, "point_group", "auto"),
+            observables=tuple(x for x in str(getattr(args, "observables", "") or "").split(",") if x),
         )
 
     def needs_thermo(self, args: argparse.Namespace) -> bool:
@@ -246,8 +254,11 @@ class FullEDPipeline(Pipeline):
             cmd.append("--SI_units")
         if order_cutoff and order_cutoff != args.max_order:
             cmd.append(f"--order_cutoff={order_cutoff}")
-        if getattr(args, "measure_spin", False):
-            cmd.append("--measure_spin")
+        if getattr(args, "observables", ""):
+            cmd.append(f"--observables={args.observables}")
+        for flag in ("euler_terms", "wynn_cycles", "resum_min_order"):
+            if getattr(args, flag, None) is not None:
+                cmd.append(f"--{flag}={getattr(args, flag)}")
         if getattr(args, "energy_unit", "dimensionless") != "dimensionless":
             cmd.append(f"--energy_unit={args.energy_unit}")
         return cmd
