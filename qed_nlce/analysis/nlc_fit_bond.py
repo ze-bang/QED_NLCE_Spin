@@ -198,16 +198,23 @@ def _run_single_nlce(args):
         logging.error(f"Stderr: {e.stderr.decode('utf-8')}")
         return None, None
 
-def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=None):
+MU_B_K = 0.05788381806 / 0.08617333262   # mu_B / k_B = 0.6717 K/T
+
+
+def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=None, g_renorm=1.0):
     """Run NLCE with the given parameters and return the calculated specific heat"""
     # Extract J parameters (first 3) - other parameters are handled in calc_chi_squared
     logging.info(f"Running NLCE with parameters: {params}")
 
     Jxx, Jyy, Jzz = params[:3]
-    
-    # Use provided h_field if given, otherwise use the one from fixed_params
+
+    # Use provided h_field (Tesla) if given, otherwise the one from fixed_params.
+    # Zeeman energy in KELVIN (the couplings and the temperature grid are in K):
+    #   h[K] = g_eff * g_renorm * mu_B/k_B * B[T].
+    # (An earlier version multiplied by 0.0578 = mu_B in meV/T, a field 11.6x too small for a
+    #  Kelvin Hamiltonian, and never applied g_renorm.)
     h_value = h_field if h_field is not None else fixed_params["h"]
-    h_value = h_value * 5.4 * 0.0578 # Convert Tesla to Kelvin
+    h_value = h_value * float(fixed_params.get("g_eff", 5.4)) * float(g_renorm) * MU_B_K
     field_dir = fixed_params["field_dir"]
     
     # Currently using single field direction (symmetry averaging commented out)
@@ -277,8 +284,11 @@ def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=
                 '--method=mTPQ'
             ]
 
-        cmd.append('--skip_cluster_gen')
-    
+        # No --skip_cluster_gen: the workflow generates the cluster set the Hamiltonian needs
+        # (sublattice colours for a field or Jpmpm != 0, merged by its exact symmetries) and
+        # reuses it through its generation marker while that requirement is unchanged. A set
+        # pre-generated here without colours is wrong in a field and whenever Jxx != Jyy.
+
         # If we're not skipping ham_prep, we need to ensure old eigenvalue files and symmetry blocks are removed
         # so that ED will recompute them with the new Hamiltonian parameters
         if not fixed_params.get("skip_ham_prep", False):
@@ -375,15 +385,16 @@ def interpolate_calc_data(calc_temp, calc_spec_heat, exp_temp):
     calc_spec_heat = calc_spec_heat[sort_idx]
     
     # Create interpolation function
-    interp_func = interp1d(calc_temp, calc_spec_heat, kind='cubic', 
+    interp_func = interp1d(calc_temp, calc_spec_heat, kind='cubic',
                           bounds_error=False, fill_value=np.nan)
-    
-    # Interpolate at experimental temperatures
+
+    # Interpolate at experimental temperatures. Points outside the computed grid stay NaN and
+    # are left out of chi^2 (zero-filling them, as before, scored them against C = 0).
     interp_spec_heat = interp_func(exp_temp)
-    
-    # Replace NaN values with zeros
-    interp_spec_heat = np.nan_to_num(interp_spec_heat)
-    
+    n_out = int(np.sum(~np.isfinite(interp_spec_heat)))
+    if n_out:
+        logging.warning(f"{n_out} experimental points lie outside the NLCE temperature grid "
+                        "and are excluded from chi^2")
     return interp_spec_heat
 
 
@@ -461,7 +472,8 @@ def calc_chi_squared(params, fixed_params, exp_datasets, work_dir):
             point_weights[peak_idx] *= 2.0
         
         # Run NLCE with dataset-specific h field (g_renorm scaling handled in run_nlce)
-        calc_temp, calc_spec_heat = run_nlce(params, fixed_params, exp_temp, work_dir, h_field=h_field, temp_range=temp_range)
+        calc_temp, calc_spec_heat = run_nlce(params, fixed_params, exp_temp, work_dir, h_field=h_field,
+                                             temp_range=temp_range, g_renorm=g_renorm)
         
         # Apply Gaussian broadening if sigma > 0
         if len(calc_spec_heat) > 0 and sigma > 0:
@@ -561,10 +573,10 @@ def calc_chi_squared(params, fixed_params, exp_datasets, work_dir):
         if enable_peak_weighting:
             # Apply point weights to chi-squared calculation
             weighted_chi_squared_terms = point_weights * (relative_residuals ** 2)
-            dataset_chi_squared = np.sum(weighted_chi_squared_terms)
+            dataset_chi_squared = np.nansum(weighted_chi_squared_terms)
         else:
             # Standard chi-squared calculation
-            dataset_chi_squared = np.sum(relative_residuals ** 2)
+            dataset_chi_squared = np.nansum(relative_residuals ** 2)
         
         # Apply dataset weight and add to total
         weighted_chi_squared = weight * dataset_chi_squared
@@ -630,7 +642,8 @@ def plot_results(exp_datasets, fixed_params, best_params, work_dir, output_dir):
                    label=f'Exp Data (h={h_field})', zorder=5)
         
         # Calculate and plot fitted data
-        calc_temp, calc_spec_heat = run_nlce(best_params, fixed_params, exp_temp, work_dir, h_field=h_field, temp_range=temp_range)
+        calc_temp, calc_spec_heat = run_nlce(best_params, fixed_params, exp_temp, work_dir, h_field=h_field,
+                                             temp_range=temp_range, g_renorm=g_renorm)
         
         if len(calc_temp) > 0:
             # Apply Gaussian broadening if sigma > 0
@@ -1322,7 +1335,9 @@ def main():
     
     # NLCE parameters
     parser.add_argument('--max_order', type=int, default=3, help='Maximum order for NLCE calculation')
-    parser.add_argument('--h', type=float, default=0.0, help='Magnetic field strength')
+    parser.add_argument('--h', type=float, default=0.0, help='Magnetic field strength (Tesla)')
+    parser.add_argument('--g_eff', type=float, default=5.4,
+                        help='Effective g along the local [111] axis: h[K] = g_eff * mu_B/k_B * B[T]')
     parser.add_argument('--field_dir', type=float, nargs=3, default=(np.array([1.0, 1.0, 1.0]) / np.sqrt(3)).tolist(), help='Field direction (x,y,z)')
     parser.add_argument('--temp_bins', type=int, default=1000, help='Number of temperature bins')
 
@@ -1461,6 +1476,7 @@ def main():
     fixed_params = {
         "max_order": args.max_order,
         "h": args.h,
+        "g_eff": args.g_eff,
         "field_dir": args.field_dir,
         "temp_bins": args.temp_bins,
         "skip_ham_prep": args.skip_ham_prep,

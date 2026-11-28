@@ -7,12 +7,16 @@ pipeline (adaptive LB-NLCE).
 
 Supported Hamiltonians
 ----------------------
-``qsi``   -- quantum spin ice / XYZ + anisotropic exchange:
+``qsi``   -- non-Kramers quantum spin ice, in the convention of
+             :mod:`qed_nlce.hamiltonians.pyrochlore` (identical to QED_Spin's
+             ``pyrochlore_non_kramers``):
              H = Σ_{<ij>} [Jzz S_i^z S_j^z
-                           + J_± (S_i^+ S_j^- + S_i^- S_j^+)
-                           + J_±± (γ_ij S_i^+ S_j^+ + γ_ij* S_i^- S_j^-)
-                           − i J_z±/2 ((γ_ij* S_i^+ − γ_ij S_i^-) S_j^z + h.c.)]
-             Parameters: (Jzz, Jpm, Jpmpm, Jzpm)
+                           − J_± (S_i^+ S_j^- + S_i^- S_j^+)
+                           + J_±± (γ_ij* S_i^+ S_j^+ + γ_ij S_i^- S_j^-)]
+             i.e. Jxx = −2J_± + 2J_±±, Jyy = −2J_± − 2J_±± (J_z± = 0 for a non-Kramers
+             doublet). Parameters: (Jzz, Jpm[, Jpmpm]). Fits made before 2026-11 used
+             Jxx = −J_± + J_±±, Jyy = −J_± − J_±±: their reported J_±, J_±± are twice the
+             couplings of the Hamiltonian that was actually diagonalized.
 
 ``xyz``   -- anisotropic Heisenberg (Jxx, Jyy, Jzz) + longitudinal field h.
              Parameters: (Jxx, Jyy, Jzz, h)
@@ -259,7 +263,8 @@ class PyrochloreNLCERunner:
             Jzz = params[0]                                        # K
             Jpm = params[1]                                        # K
             Jpmpm = params[2] if len(params) >= 3 else 0.0        # K
-            Jxx, Jyy = -Jpm + Jpmpm, -Jpm - Jpmpm
+            # Inverse of the builder's Jpm = -(Jxx + Jyy)/4, Jpmpm = (Jxx - Jyy)/4.
+            Jxx, Jyy = -2 * Jpm + 2 * Jpmpm, -2 * Jpm - 2 * Jpmpm
             h = h_override if h_override is not None else 0.0
             return [f"--Jxx={Jxx:.12f}", f"--Jyy={Jyy:.12f}",
                     f"--Jzz={Jzz:.12f}", f"--h={h:.12f}"]
@@ -317,9 +322,10 @@ class PyrochloreNLCERunner:
             logging.error("NLCE run timed out (>2 h): %s", " ".join(cmd[:8]))
             return None
 
-        # After the first successful run, cluster files are on disk — skip
-        # regeneration on all subsequent calls (saves ~30 s per evaluation).
-        self.skip_cluster_gen = True
+        # Cluster generation is NOT skipped on later calls: the workflow's generation marker
+        # reuses the cluster set while the Hamiltonian's deduplication requirement is unchanged
+        # and regenerates it (seconds) when it changes -- e.g. a zero-field dataset followed by
+        # an in-field one, which needs sublattice-coloured clusters.
 
         result = self._read_result()
         if result is None:

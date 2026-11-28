@@ -20,7 +20,9 @@ import os
 import sys
 import time
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+# qed_nlce/run/nlce.py -> the repository root is two levels up (three pointed above it, so
+# running this shim from a checkout without an install failed to import qed_nlce).
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
