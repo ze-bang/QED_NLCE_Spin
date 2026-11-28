@@ -76,6 +76,17 @@ both models). The geometries enable this automatically when
 topological cluster sets. See `qed_nlce/prep/_bond_color.py` and
 `tests/test_bond_colored_dedup.py`.
 
+## Pyrochlore tetrahedron expansion
+
+Clusters are connected sets of tetrahedra enumerated on the infinite lattice (Redelmeier; order 8
+in under a second), with order-0 single-site clusters so every partial sum counts each site term
+once. A cluster's Hamiltonian holds only the bonds of its own tetrahedra. Deduplication follows
+the Hamiltonian: tetrahedron-graph topology for XXZ in zero field, sublattice-coloured graphs
+otherwise (field, Jxx != Jyy, bond-class or quadrupole terms), merged under the sublattice
+permutations that are exact symmetries of H. `--observables` adds the magnetization, the
+bond-class derivatives dF/dJ, the quadrupole Q and sublattice magnetizations to E, C, S, F.
+Conventions and validation: `docs/USAGE.md` and `docs/audit_2026-11.md`.
+
 ## Robustness for long (order-7/8) runs
 
 * **Fail-fast**: `qed` importability is checked at workflow start, not

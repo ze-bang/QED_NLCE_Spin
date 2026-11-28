@@ -25,7 +25,7 @@ qed-nlce --geometry triangular_triangle --pipeline full_ed --max_order 8 \
 
 | Geometry | Key flags |
 | --- | --- |
-| `pyrochlore` | `--Jxx --Jyy --Jzz --h --field_dir` |
+| `pyrochlore` | `--Jxx --Jyy --Jzz --h --field_dir --dJ_{zz,pm,pmpm}_{apex,kag} --hQ --dipole_octupole --observables` |
 | `triangular_triangle` | `--J1 --J2 --Jz_ratio --h --field_dir --model {xxz_j1j2,kitaev,anisotropic}` plus `--Jzz --Jpm --Jpmpm --Jzpm --Gamma --Gamma_prime --g_ab --g_c` |
 
 The triangular lattice runs **only** through `triangular_triangle` (triangle-based
@@ -33,6 +33,38 @@ expansion: order = number of triangles; order 2 = two triangles), whose properti
 are normalized **per site**. The site-based expansion is retired from the runtime
 (it converges poorly on a frustrated lattice) and is kept only as an independent
 correctness oracle.
+
+### Pyrochlore (tetrahedron expansion)
+
+Order = number of tetrahedra; **order 0 = single sites** (one cluster per sublattice class), so
+every partial sum counts each site term once. Clusters are enumerated on the infinite lattice
+(no periodic cell, no wrap-around) and their Hamiltonians contain only the bonds of their own
+tetrahedra. Deduplication follows the Hamiltonian
+(`qed_nlce.hamiltonians.pyrochlore.dedup_plan`): topology only for XXZ in zero field;
+sublattice-coloured otherwise (a field, `Jxx != Jyy`, bond-class or Q terms, sublattice-dependent
+observables), with clusters merged when their colourings differ by a sublattice permutation that
+is an exact symmetry (in a [111] field: the six permutations of the kagome sublattices 1, 2, 3).
+
+Model and conventions (all couplings and `h` in kelvin):
+
+    H = sum_<ij> [ Jzz Sz Sz - Jpm (S+S- + S-S+) + Jpmpm (g_ij S-S- + conj(g_ij) S+S+) ]
+        - h sum_i (n . z_i) Sz_i          Jpm = -(Jxx + Jyy)/4,  Jpmpm = (Jxx - Jyy)/4
+
+with `h = g_z mu_B B / k_B`; the phases `g_ij` are those of QED_Spin's
+`pyrochlore_non_kramers` (Classical_MCMC_Spin uses the complex conjugate: `S^y_MC = -S^y`).
+
+Observables (`--observables a,b,...`, summed per site alongside E, C, S, F):
+`magnetization` (`sum_i (n.z_i) Sz_i = -dH/dh`; moment per ion = `g_z` times it, in mu_B),
+`m_apex`, `m_kag`, `Q` (`(2Sx1-Sx2-Sx3)/sqrt3 - (Sy2-Sy3)`), and the bond classes
+`zz_apex ... pmpm_kag` (`dH/dJ`, so their averages are `dF/dJ`; `bond_classes` selects all six).
+They are computed per cluster from the eigenpairs (`qed.thermal(method="exact")`) and stored as
+P(T) curves.
+
+```bash
+qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 4 \
+         --Jxx -0.4 --Jyy -1.0 --Jzz 1.3 --h 0.8 --observables magnetization,bond_classes \
+         --temp_min 0.1 --temp_max 50 --temp_bins 80 --base_dir output/pzo_o4
+```
 
 Example (anisotropic triangular model):
 
@@ -109,10 +141,11 @@ Every cluster writes
 | `/thermodynamics/specific_heat` | `(nT,)` real |
 | `/thermodynamics/entropy` | `(nT,)` real |
 | `/thermodynamics/free_energy` | `(nT,)` real |
+| `/thermodynamics/observables/<name>` | `(nT,)` real, `<O>(T)` (runs with `--observables`) |
 
-The NLCE summation kernels read `/thermodynamics/*` when present and
-otherwise recompute thermo on the fly from
-`/eigendata/eigenvalues`.
+The pyrochlore kernel recomputes thermodynamics from `/eigendata/eigenvalues` when the spectrum
+is stored, and otherwise reads the `/thermodynamics/*` curves (OFTLM clusters and runs with
+observables, which store no spectrum).
 
 ---
 
@@ -123,8 +156,20 @@ different native subsets:
 
 * `NLC_sum_triangular.py` (triangular geometries):
   `{none, euler, wynn, wynn_multi, brezinski, aitken, pade, entropy_derived}`.
-* `NLC_sum.py` (pyrochlore):
-  `{auto, direct, euler, wynn, shanks, aitken, pade}`.
+* `NLC_sum.py` (pyrochlore): `auto` (default: Euler when the resummed sequence has at least
+  four orders, otherwise the bare highest order), `direct`, `euler`, `wynn`
+  (`shanks`/`aitken` = one Wynn cycle). It always writes, per property, the bare partial sums
+  of every order (`nlc_partial_sums_<prop>.txt`), the Euler and Wynn curves
+  (`nlc_resummation_comparison.txt`) and the trusted-T window
+  (`nlc_convergence_summary.txt`: last two bare orders AND Euler vs Wynn agree to 1%).
+  Knobs: `--euler_terms` (Euler over the last N orders, default 3), `--wynn_cycles`
+  (default 2, i.e. the last 5 partial sums), `--resum_min_order` (default 1: the single-site
+  order 0 is summed but not part of the accelerated sequence).
+
+Both kernels share `qed_nlce/core/resummation.py`. The Euler transform there is the (E,1)
+transform `sum_p 2^-(p+1) sum_j C(p,j) a_j` of the signed order contributions; versions before
+2026-11 used forward differences of the signed contributions instead, which is not a summation
+method (see `docs/audit_2026-11.md`).
 
 An alias map inside each kernel normalises cross-kernel names (e.g.
 `theta` → `brezinski`, `none` → `direct`).
