@@ -63,7 +63,7 @@ P(T) curves.
 ```bash
 qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 4 \
          --Jxx -0.4 --Jyy -1.0 --Jzz 1.3 --h 0.8 --observables magnetization,bond_classes \
-         --temp_min 0.1 --temp_max 50 --temp_bins 80 --base_dir output/pzo_o4
+         --temp_min 0.1 --temp_max 50 --temp_bins 80 --base_dir output/pyro_o4
 ```
 
 Example (anisotropic triangular model):
