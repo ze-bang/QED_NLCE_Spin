@@ -1,12 +1,14 @@
 """A device solve that fails is retried on the host (ed/engine.py::_device_or_host).
 
-QED_Spin 0.7.1's little-group GPU lane returns cuSOLVER error 7 for every block, so with
-``--device gpu`` every cluster with a non-abelian point group (every symmetric zero-field
-cluster) raised ``qed.errors.ResourceLimit`` and complete-or-abort stopped the run. The engine now
-solves such a cluster on the host; the spectrum does not depend on the device.
+On an October-2026 QED_Spin 0.7.1 build the little-group GPU lane returned cuSOLVER error 7 for
+every block, so with ``--device gpu`` every cluster with a non-abelian point group (every symmetric
+zero-field cluster) raised ``qed.errors.ResourceLimit`` and complete-or-abort stopped the run. The
+engine now solves such a cluster on the host; the spectrum does not depend on the device. (A later
+0.7.1 build solves these blocks on the device, so the retry is a safety net there.)
 
-The first tests simulate the device failure, so they run on any build. The last one needs a CUDA
-build and a visible GPU (it skips otherwise): it is the reproduction on real hardware.
+The first tests simulate the device failure, so they run on any build. The GPU test needs a CUDA
+build and a visible GPU (it skips otherwise): the symmetric cluster on real hardware must finish
+and match the host, whether or not the device solve fails.
 """
 from __future__ import annotations
 
@@ -139,8 +141,8 @@ def _gpu_visible() -> bool:
 
 @pytest.mark.skipif(not _gpu_visible(), reason="needs a CUDA build of qed and a visible GPU")
 def test_gpu_symmetric_zero_field_cluster_matches_cpu(caplog):
-    """The reproduction: a symmetric zero-field cluster with device="gpu" (QED_Spin 0.7.1 raised
-    cuSOLVER error 7 here). It must finish and match the host to roundoff."""
+    """A symmetric zero-field cluster with device="gpu" (an October-2026 QED_Spin 0.7.1 build
+    raised cuSOLVER error 7 here). It must finish and match the host to roundoff."""
     qop = _bowtie()
     cs = resolve_cluster_symmetry(qop)
     assert cs.num_residues > 1, "the cluster must use the little-group (point-group) lane"

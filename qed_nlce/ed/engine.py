@@ -240,10 +240,11 @@ def _symmetry(qed, cs: ClusterSymmetry, point_group: str):
 
 def _device_or_host(qed, solve, device: str, what: str, log_tag: str, n: int):
     """``solve(device)``; if a non-host device solve fails with ``qed.errors.ResourceLimit``,
-    ``solve("cpu")`` instead. A device solve can fail where the host one does not (QED_Spin 0.7.1:
-    the little-group GPU lane returns cuSOLVER error 7 for every block; a block too large for the
-    device). The result does not depend on the device, so the cluster is solved on the host. Any
-    other error, and every error under ``device="cpu"``, propagates."""
+    ``solve("cpu")`` instead. A device solve can fail where the host one does not (an October-2026
+    QED_Spin 0.7.1 build returned cuSOLVER error 7 for every block on the little-group GPU lane; a
+    later 0.7.1 build solves those blocks on the device; a block too large for the device). The
+    result does not depend on the device, so the cluster is solved on the host. Any other error,
+    and every error under ``device="cpu"``, propagates."""
     try:
         return solve(device)
     except qed.errors.ResourceLimit as exc:
