@@ -8,8 +8,14 @@ differs from pyrochlore (which has 2 sites per tetrahedron).
 """
 
 import os
+import sys
 import numpy as np
 import glob
+
+# Run as a script by the workflow: make the package importable from a checkout.
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 import re
 from collections import defaultdict
 from scipy.optimize import curve_fit
@@ -622,22 +628,16 @@ class NLCExpansionTriangular:
             return partial_sums[-1]
         
         bare_sum = partial_sums[n - l_use - 1] if n - l_use - 1 >= 0 else np.zeros_like(partial_sums[-1])
-        
-        tail_increments = increments[n - l_use:]
-        
-        diff_triangle = [tail_increments]
-        for k in range(len(tail_increments) - 1):
-            prev_row = diff_triangle[-1]
-            next_row = [prev_row[i+1] - prev_row[i] for i in range(len(prev_row) - 1)]
-            if len(next_row) == 0:
-                break
-            diff_triangle.append(next_row)
-        
-        euler_tail = np.zeros_like(partial_sums[-1])
-        for k, diff_row in enumerate(diff_triangle):
-            if len(diff_row) > 0:
-                euler_tail += diff_row[0] / (2**(k+1))
-        
+
+        tail_increments = np.asarray(increments[n - l_use:], dtype=float)
+
+        # Euler (E,1) transform of the tail: sum_p 2^-(p+1) sum_j C(p,j) a_j -- binomial SUMS of
+        # the signed increments (an earlier version used forward differences of the signed
+        # increments, which is not a summation method; see qed_nlce.core.resummation).
+        from qed_nlce.core.resummation import euler_weights
+        w = euler_weights(len(tail_increments))
+        euler_tail = np.tensordot(w, tail_increments, axes=(0, 0))
+
         return bare_sum + euler_tail
     
     def wynn_epsilon(self, partial_sums):
