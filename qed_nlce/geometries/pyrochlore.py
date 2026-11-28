@@ -55,6 +55,16 @@ class Pyrochlore(Geometry):
             "--random_field_width", type=float, default=0.0,
             help="Width of the random transverse field (default 0)",
         )
+        for key in ("zz_apex", "zz_kag", "pm_apex", "pm_kag", "pmpm_apex", "pmpm_kag"):
+            g.add_argument(
+                f"--dJ_{key}", type=float, default=0.0,
+                help=f"Increment of J{key.split('_')[0]} on {key.split('_')[1]} bonds "
+                     "(apex: bonds to sublattice 0; kag: bonds among 1, 2, 3); for derivatives of F",
+            )
+        g.add_argument(
+            "--hQ", type=float, default=0.0,
+            help="Field conjugate to the trigonal quadrupole Q = (2Sx1-Sx2-Sx3)/sqrt3 + (Sy2-Sy3), term -hQ*Q",
+        )
         g.add_argument(
             "--dipole_octupole", action="store_true",
             help="Use the dipole-octupole (Kramers) bond structure: drop the "
@@ -64,6 +74,13 @@ class Pyrochlore(Geometry):
         )
 
     # ------------------------------------------------------ cluster gen
+
+    @staticmethod
+    def needs_sublattice_coloring(args: argparse.Namespace) -> bool:
+        """Sites are inequivalent (field, bond-class increments, Q field): deduplicate with sublattice colours."""
+        keys = ("zz_apex", "zz_kag", "pm_apex", "pm_kag", "pmpm_apex", "pmpm_kag")
+        return bool(getattr(args, "h", 0.0) or getattr(args, "hQ", 0.0)
+                    or any(getattr(args, f"dJ_{k}", 0.0) for k in keys))
 
     def generate_clusters(
         self, args: argparse.Namespace, order: int, cluster_dir: str
@@ -75,6 +92,8 @@ class Pyrochlore(Geometry):
             f"--output_dir={cluster_dir}",
             "--visualize",
         ]
+        if self.needs_sublattice_coloring(args):
+            cmd.append("--color_sublattice")
         logging.info("Running: %s", " ".join(cmd))
         try:
             subprocess.run(cmd, check=True)
@@ -108,6 +127,9 @@ class Pyrochlore(Geometry):
                 h=args.h,
                 field_dir=tuple(args.field_dir),
                 dipole_octupole=getattr(args, "dipole_octupole", False),
+                dJ={k: getattr(args, f"dJ_{k}", 0.0)
+                    for k in ("zz_apex", "zz_kag", "pm_apex", "pm_kag", "pmpm_apex", "pmpm_kag")},
+                hQ=getattr(args, "hQ", 0.0),
             )
             write_operator(op, ham_subdir)
             write_site_info(ham_subdir, cluster_id, order, cluster.n_sites)

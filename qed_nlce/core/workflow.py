@@ -288,6 +288,8 @@ class NLCEWorkflow:
             "max_order": int(self.args.max_order),
             # model selects bond-colored dedup on triangular geometries
             "model": getattr(self.args, "model", None),
+            # sublattice-coloured dedup on the pyrochlore (field / sublattice-dependent couplings)
+            "color_sublattice": bool(getattr(self.geometry, "needs_sublattice_coloring", lambda a: False)(self.args)),
         }
 
     def _step1_clusters(self) -> None:

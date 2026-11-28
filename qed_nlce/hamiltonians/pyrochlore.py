@@ -57,6 +57,10 @@ _NON_KRAMERS = np.array(
 )
 
 
+# Q = (2 S^x_1 - S^x_2 - S^x_3)/sqrt3 + (S^y_2 - S^y_3): per-site weights (a, b) of a S^x + b S^y, by sublattice.
+_Q_WEIGHTS = {0: (0.0, 0.0), 1: (2 / np.sqrt(3.0), 0.0), 2: (-1 / np.sqrt(3.0), 1.0), 3: (-1 / np.sqrt(3.0), -1.0)}
+
+
 def build_pyrochlore_operator(
     cluster: ClusterData,
     Jxx: float,
@@ -65,9 +69,18 @@ def build_pyrochlore_operator(
     h: float = 0.0,
     field_dir=(1, 1, 1),
     dipole_octupole: bool = False,
+    dJ: dict | None = None,
+    hQ: float = 0.0,
 ) -> SpinHalfOperator:
-    """Construct the in-memory pyrochlore operator for ``cluster``."""
+    """Construct the in-memory pyrochlore operator for ``cluster``.
+
+    ``dJ`` (optional) adds bond-class increments for parameter derivatives of the free energy:
+    keys ``'zz_apex'``, ``'zz_kag'``, ``'pm_apex'``, ``'pm_kag'``, ``'pmpm_apex'``, ``'pmpm_kag'``, added to
+    Jzz, Jpm, Jpmpm on bonds that touch sublattice 0 (apex) or join two of 1, 2, 3 (kagome).
+    ``hQ`` (optional) adds -hQ * Q, the field conjugate to the trigonal quadrupole Q (per cell, local frames).
+    """
     op = SpinHalfOperator(cluster.n_sites)
+    dJ = dJ or {}
 
     Jpm = -(Jxx + Jyy) / 4.0
     Jpmpm = (Jxx - Jyy) / 4.0
@@ -82,6 +95,12 @@ def build_pyrochlore_operator(
         sub = cluster.sublattice[i]
         local_field = h * float(np.dot(field_dir, _Z_LOCAL[sub]))
         op.add_single(OP_SZ, i, -local_field)
+        if hQ:
+            # -hQ (a S^x + b S^y) = -hQ [ (a - i b)/2 S^+ + (a + i b)/2 S^- ]
+            a, b = _Q_WEIGHTS[sub]
+            if a or b:
+                op.add_single(OP_SP, i, -hQ * (a - 1j * b) / 2)
+                op.add_single(OP_SM, i, -hQ * (a + 1j * b) / 2)
 
     # Exchange on each undirected bond (dedupe).
     seen = set()
@@ -93,11 +112,15 @@ def build_pyrochlore_operator(
         i, j = key
         sa = cluster.sublattice[i]
         sb = cluster.sublattice[j]
-        Jpmpm_ = Jpmpm if dipole_octupole else Jpmpm * _NON_KRAMERS[sa, sb]
+        cls = 'apex' if (sa == 0 or sb == 0) else 'kag'
+        Jzz_b = Jzz + dJ.get('zz_' + cls, 0.0)
+        Jpm_b = Jpm + dJ.get('pm_' + cls, 0.0)
+        Jpmpm_b = Jpmpm + dJ.get('pmpm_' + cls, 0.0)
+        Jpmpm_ = Jpmpm_b if dipole_octupole else Jpmpm_b * _NON_KRAMERS[sa, sb]
 
-        op.add_two(OP_SZ, i, OP_SZ, j, Jzz)
-        op.add_two(OP_SP, i, OP_SM, j, -Jpm)
-        op.add_two(OP_SM, i, OP_SP, j, -Jpm)
+        op.add_two(OP_SZ, i, OP_SZ, j, Jzz_b)
+        op.add_two(OP_SP, i, OP_SM, j, -Jpm_b)
+        op.add_two(OP_SM, i, OP_SP, j, -Jpm_b)
         op.add_two(OP_SP, i, OP_SP, j, np.conj(Jpmpm_))
         op.add_two(OP_SM, i, OP_SM, j, Jpmpm_)
 

@@ -138,6 +138,9 @@ Examples:
                         help='Output directory for cluster information')
     parser.add_argument('--no_pbc', action='store_true',
                         help='Disable periodic boundary conditions (not recommended)')
+    parser.add_argument('--color_sublattice', action='store_true',
+                        help='Deduplicate clusters up to sublattice-colour-preserving isomorphism. Required '
+                             'whenever sites are inequivalent: a magnetic field, or sublattice-dependent couplings.')
     parser.add_argument('--ycs_details', action='store_true',
                         help='Derive and display the |Emb(s->c)| / |Aut(s)| breakdown '
                              'of every Y_cs via VF2 subgraph enumeration. Purely '
@@ -264,32 +267,58 @@ def build_tetrahedron_graph(tetrahedra):
         for v in tet:
             incident[v].append(t_idx)
 
-    # Connect tetrahedra that share a vertex (pyrochlore spin)
-    for tets in incident.values():
+    # Connect tetrahedra that share a vertex (pyrochlore spin); the edge remembers the sublattice of that spin
+    # (site id % 4), which sublattice-coloured deduplication needs.
+    for v, tets in incident.items():
         if len(tets) > 1:
             for i in range(len(tets)):
                 for j in range(i + 1, len(tets)):
-                    tet_graph.add_edge(tets[i], tets[j])
+                    tet_graph.add_edge(tets[i], tets[j], sub=int(v) % 4)
 
     return tet_graph
 
 
+# Sublattice-coloured deduplication (--color_sublattice). Purely topological deduplication is exact only when every
+# site is equivalent. A field (e.g. along [111]: apex vs kagome sites) or sublattice-dependent couplings make
+# topologically isomorphic embeddings non-isospectral (two tetrahedra sharing an apex site differ from two sharing a
+# kagome site). With colouring, each shared spin's sublattice colours its tetrahedron-graph edge, and clusters are
+# identified up to colour-preserving isomorphism. The Hamiltonian depends only on sublattice labels and connectivity,
+# so this is exact.
+_COLOR_SUBLATTICE = False
+
+
 def _nx_to_pynauty(G, nodes):
-    """Convert an induced subgraph to a pynauty.Graph with canonical node ordering."""
+    """Convert an induced subgraph to a pynauty.Graph with canonical node ordering.
+    With _COLOR_SUBLATTICE, every edge becomes an extra vertex coloured by the shared site's sublattice; returns
+    (graph, signature) where the signature records which colour classes are present."""
     nodes_sorted = sorted(nodes)
     n = len(nodes_sorted)
     node_to_idx = {v: i for i, v in enumerate(nodes_sorted)}
-    pg = pynauty.Graph(n)
-    for u, v in G.subgraph(nodes).edges():
-        pg.connect_vertex(node_to_idx[u], [node_to_idx[v]])
-    return pg
+    if not _COLOR_SUBLATTICE:
+        pg = pynauty.Graph(n)
+        for u, v in G.subgraph(nodes).edges():
+            pg.connect_vertex(node_to_idx[u], [node_to_idx[v]])
+        return pg, b''
+    edges = sorted((min(node_to_idx[u], node_to_idx[v]), max(node_to_idx[u], node_to_idx[v]), d['sub'])
+                   for u, v, d in G.subgraph(nodes).edges(data=True))
+    m = len(edges)
+    adj = {k: [] for k in range(n + m)}
+    classes = [set(range(n)), set(), set(), set(), set()]
+    for e, (a, b, s) in enumerate(edges):
+        x = n + e
+        adj[a].append(x)
+        adj[b].append(x)
+        classes[1 + s].add(x)
+    present = [k for k in range(5) if classes[k]]
+    pg = pynauty.Graph(n + m, adjacency_dict=adj, vertex_coloring=[classes[k] for k in present])
+    return pg, bytes([n] + present)
 
 
 def compute_automorphism_count(G, nodes):
     """
     Compute |Aut(c)| using nauty (orders of magnitude faster than VF2 enumeration).
     """
-    pg = _nx_to_pynauty(G, nodes)
+    pg, _ = _nx_to_pynauty(G, nodes)
     return int(pynauty.autgrp(pg)[1])
 
 
@@ -298,8 +327,8 @@ def _canonical_certificate(G, nodes):
     Compute a canonical certificate (bytes) for the induced subgraph using nauty.
     Two graphs are isomorphic iff their certificates are equal.
     """
-    pg = _nx_to_pynauty(G, nodes)
-    return pynauty.certificate(pg)
+    pg, sig = _nx_to_pynauty(G, nodes)
+    return sig + pynauty.certificate(pg)
 
 
 def _tet_shape_key(tet_graph, tet_nodes, L):
@@ -994,7 +1023,11 @@ def verify_multiplicities(distinct_clusters, multiplicities, tet_graph):
 
 
 def main():
+    global _COLOR_SUBLATTICE
     args = parse_arguments()
+    _COLOR_SUBLATTICE = bool(args.color_sublattice)
+    if _COLOR_SUBLATTICE:
+        print("Sublattice-coloured cluster deduplication: ON")
     max_order = args.max_order
     
     # Set lattice size - with PBC, we only need enough to fit the largest cluster
