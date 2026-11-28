@@ -384,7 +384,13 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
         ed_cores = fixed_params.get("ed_num_cores", 0)
         if ed_cores > 0:
             cmd.extend(['--num_cores', str(ed_cores)])
-    
+
+    # Exact-ED device for qed.spectrum ("cpu" or "gpu"; the runner's default is "cpu"). Under "gpu"
+    # the dense block solves go to cuSOLVER, and a cluster the device fails on is solved on the host
+    # (ed/engine.py). Set by callers that build fixed_params themselves; the CLI below has no flag.
+    if fixed_params.get("device"):
+        cmd.extend(['--device', str(fixed_params["device"])])
+
     # Streaming-symmetry diagonalization: pass flag to NLCE runner.
     # The orbit basis is cached inside each cluster's ham dir (basis_cache/).
     # IMPORTANT: The orbit basis depends on which operator types are PRESENT

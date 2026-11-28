@@ -238,18 +238,37 @@ def _symmetry(qed, cs: ClusterSymmetry, point_group: str):
                             point_group=pg in ("auto", "on", "true"))
 
 
+def _device_or_host(qed, solve, device: str, what: str, log_tag: str, n: int):
+    """``solve(device)``; if a non-host device solve fails with ``qed.errors.ResourceLimit``,
+    ``solve("cpu")`` instead. A device solve can fail where the host one does not (QED_Spin 0.7.1:
+    the little-group GPU lane returns cuSOLVER error 7 for every block; a block too large for the
+    device). The result does not depend on the device, so the cluster is solved on the host. Any
+    other error, and every error under ``device="cpu"``, propagates."""
+    try:
+        return solve(device)
+    except qed.errors.ResourceLimit as exc:
+        if str(device).lower() == "cpu":
+            raise
+        logging.warning("[%s] N=%d %s on device=%s failed (%s); retrying on the host",
+                        log_tag, n, what, device, exc)
+        return solve("cpu")
+
+
 def thermal_exact(qop, cs: ClusterSymmetry, T, observables=(), *, device: str = "cpu",
                   point_group: str = "auto", log_tag: str = "engine") -> dict:
     """Exact thermodynamics AND thermal averages <O>(T) of ``observables`` (native qed operators)
     on the grid ``T``, from every symmetry block's eigenpairs (``qed.thermal(method="exact")``
     with the same resolved symmetry as :func:`full_spectrum`). Returns cluster totals
-    ``energy, specific_heat, entropy, free_energy`` and ``observables`` [n_obs, n_T] (real)."""
+    ``energy, specific_heat, entropy, free_energy`` and ``observables`` [n_obs, n_T] (real).
+    A failed device solve is retried on the host (:func:`_device_or_host`)."""
     qed = _qed()
     pg, sym = _symmetry(qed, cs, point_group)
     t0 = time.monotonic()
     T = [float(t) for t in T]
-    res = qed.thermal(qop, T, method="exact", sym=sym, device=device,
-                      observables=list(observables) if observables else None)
+    obs = list(observables) if observables else None
+    res = _device_or_host(
+        qed, lambda dev: qed.thermal(qop, T, method="exact", sym=sym, device=dev, observables=obs),
+        device, "exact thermal", log_tag, int(qop.num_sites))
     Tout = np.asarray(res.T, dtype=np.float64)
     if Tout.shape[0] != len(T) or not np.allclose(Tout, T, rtol=1e-12, atol=0):
         raise RuntimeError(f"[{log_tag}] qed.thermal returned a different temperature grid")
@@ -274,12 +293,14 @@ def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group:
     """Complete sorted eigenvalue spectrum via ONE ``qed.spectrum`` call carrying the resolved
     symmetry. ``point_group``: ``"auto"`` keeps the residues (little-group irreps), ``"off"``
     only the abelian part (the momenta); Sz / parity, the spin flip and the antiunitary folds are
-    on ``"auto"`` either way."""
+    on ``"auto"`` either way. A failed device solve is retried on the host
+    (:func:`_device_or_host`)."""
     qed = _qed()
     n = int(qop.num_sites)
     pg, sym = _symmetry(qed, cs, point_group)
     t0 = time.monotonic()
-    res = qed.spectrum(qop, sym=sym, device=device)
+    res = _device_or_host(qed, lambda dev: qed.spectrum(qop, sym=sym, device=dev),
+                          device, "spectrum", log_tag, n)
     evals = np.sort(np.asarray(res.energies, dtype=np.float64))
     expected = 1 << n
     if evals.shape[0] != expected:
