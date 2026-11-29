@@ -66,6 +66,31 @@ qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 4 \
          --temp_min 0.1 --temp_max 50 --temp_bins 80 --base_dir output/pyro_o4
 ```
 
+**Random transverse field** (quenched disorder, off unless `--rtf_dist` is given): every site
+gets `- Delta_i (cos phi_i Sx_i + sin phi_i Sy_i)` with `Delta_i >= 0` independent from site to
+site (`Delta` is the full splitting of the doublet, the coefficient of `Sx`, not of `sigma^x`),
+e.g. the strain splitting of non-Kramers doublets (Benton, PRL 121, 037203 (2018)).
+
+| Option | Meaning |
+|---|---|
+| `--rtf_dist` | `half_lorentzian` `2W/[pi(D^2+W^2)]` (needs `--rtf_cutoff`), `gaussian` (centre `--rtf_center` >= 0, sd `W`), `lognormal` (median `--rtf_center`, sd of `ln D` = `W`), `delta` (`D = --rtf_center`) |
+| `--rtf_width W`, `--rtf_center`, `--rtf_cutoff` | kelvin; the distribution is renormalised on `[0, cutoff]` |
+| `--rtf_phase` | `random` (uniform `phi_i`, default) or `fixed` (`phi_i = 0`). With `Jxx = Jyy = 0` the phase drops out of the spectrum and of every Sz observable; `fixed` is then faster (real matrices) |
+| `--rtf_samples N`, `--seed` | realizations per cluster; cluster `c` of order `o` draws from the stream `(seed, o, c)`, from the inverse distribution of shared uniforms, so runs at other fields or widths reuse the same realizations |
+
+Each cluster's E, C, S, F and observables are averaged over its realizations (one exact solve each,
+no spatial symmetry left) before the subtraction, and stored as P(T) curves with their standard
+errors (`/eigendata` attribute `method = DISORDER_AVG`). The summation propagates them exactly
+(every partial sum is a fixed linear combination of the cluster averages): `nlc_<prop>.txt` gets
+a `Std_Error` column and `nlc_partial_sums_<prop>_stderr.txt` the error of every order. Cost:
+`samples` dense solves of dimension `2^N` per cluster; order 4 (13 sites) is the practical limit.
+
+```bash
+qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 3 --Jzz 1.0 --Jxx 0 --Jyy 0 \
+         --h 2.0 --rtf_dist half_lorentzian --rtf_width 1.5 --rtf_cutoff 20 --rtf_phase fixed \
+         --rtf_samples 500 --seed 1 --observables magnetization --base_dir output/pyro_rtf_o3
+```
+
 Example (anisotropic triangular model):
 
 ```bash
@@ -142,10 +167,13 @@ Every cluster writes
 | `/thermodynamics/entropy` | `(nT,)` real |
 | `/thermodynamics/free_energy` | `(nT,)` real |
 | `/thermodynamics/observables/<name>` | `(nT,)` real, `<O>(T)` (runs with `--observables`) |
+| `/thermodynamics/std_error_<prop>`, `.../observables/std_error_<name>` | `(nT,)` real, standard errors (OFTLM, disorder averages) |
 
 The pyrochlore kernel recomputes thermodynamics from `/eigendata/eigenvalues` when the spectrum
-is stored, and otherwise reads the `/thermodynamics/*` curves (OFTLM clusters and runs with
-observables, which store no spectrum).
+is stored, and otherwise reads the `/thermodynamics/*` curves (OFTLM clusters, runs with
+observables and disorder averages, which store no spectrum; `/eigendata` attribute `method` is
+`OFTLM`, `EXACT_THERMAL` or `DISORDER_AVG`, the last with the attributes `disorder` (JSON) and
+`disorder_samples`).
 
 ---
 
