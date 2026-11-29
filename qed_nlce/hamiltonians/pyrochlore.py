@@ -12,6 +12,11 @@ Model (local [111] frames, spin-1/2, op codes 0=S^+, 1=S^-, 2=S^z)::
                      + Jpmpm (g_ab S^-_i S^-_j + conj(g_ab) S^+_i S^+_j) ]
         - h sum_i (n . z_i) S^z_i                     (n = unit field direction)
         - hQ Q
+        - sum_i Delta_i (cos phi_i S^x_i + sin phi_i S^y_i)   (optional, ``h_transverse``)
+
+The last term is the random transverse field (non-Kramers strain splitting) when its
+``t_i = Delta_i exp(i phi_i)`` are drawn per realization (:mod:`qed_nlce.ed.disorder`); the
+cluster files hold the Hamiltonian without it and the ED step adds each realization.
 
 Phase convention
 ----------------
@@ -51,6 +56,7 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
+from ..ed.disorder import add_transverse_field
 from ..ed.operator import SpinHalfOperator, OP_SP, OP_SM, OP_SZ
 from .cluster import ClusterData
 
@@ -141,6 +147,7 @@ def build_pyrochlore_operator(
     dipole_octupole: bool = False,
     dJ: dict | None = None,
     hQ: float = 0.0,
+    h_transverse=None,
 ) -> SpinHalfOperator:
     """Construct the in-memory pyrochlore operator for ``cluster``.
 
@@ -148,6 +155,8 @@ def build_pyrochlore_operator(
     ``'pm_kag'``, ``'pmpm_apex'``, ``'pmpm_kag'``, added to Jzz, Jpm, Jpmpm on bonds that touch
     sublattice 0 (apex) or join two of 1, 2, 3 (kagome).
     ``hQ`` (optional) adds -hQ * Q, the field conjugate to the trigonal quadrupole Q.
+    ``h_transverse`` (optional) adds -sum_i (Re t_i S^x_i + Im t_i S^y_i) in the local frames,
+    ``t_i = Delta_i exp(i phi_i)``: one complex number for every site, or one per site.
     """
     op = SpinHalfOperator(cluster.n_sites)
     dJ = dJ or {}
@@ -168,6 +177,8 @@ def build_pyrochlore_operator(
             if a or b:
                 op.add_single(OP_SP, i, -hQ * (a - 1j * b) / 2)
                 op.add_single(OP_SM, i, -hQ * (a + 1j * b) / 2)
+    if h_transverse is not None:
+        add_transverse_field(op, h_transverse)
 
     for i, j in cluster_bonds(cluster):
         sa, sb = cluster.sublattice[i], cluster.sublattice[j]

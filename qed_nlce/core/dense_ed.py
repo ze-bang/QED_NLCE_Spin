@@ -38,6 +38,7 @@ it remains the correctness oracle for the parity suite.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import uuid
@@ -53,9 +54,10 @@ except ImportError:  # pragma: no cover
     _HAS_H5PY = False
 
 from ..ed import thermodynamics, oftlm_thermodynamics
+from ..ed.disorder import disorder_average, read_disorder_spec
 from ..ed.engine import (full_spectrum, plan_exact_solve,
                          resolve_cluster_symmetry, thermal_exact)
-from ..ed.io import read_qed_operator
+from ..ed.io import read_operator, read_qed_operator
 from .ed_runner import EDOptions
 
 __all__ = ["can_run_in_process", "run_ed_in_process", "assert_qed_available"]
@@ -214,13 +216,16 @@ def _write_thermo_results(
     hilbert_dim: int,
     method: str = "OFTLM",
     observable_names=(),
+    attrs: Optional[dict] = None,
 ) -> None:
     """Write ``ed_results.h5`` with ONLY the P(T) thermodynamic curves.
 
     Used for large clusters solved by OFTLM, which produce thermodynamics
-    directly (no eigenvalue spectrum). The ``/thermodynamics`` group matches
-    the layout :func:`_write_results` writes for dense clusters, so the NLCE
-    summation reads both uniformly.
+    directly (no eigenvalue spectrum), for exact thermal averages of
+    observables, and for disorder averages. The ``/thermodynamics`` group
+    matches the layout :func:`_write_results` writes for dense clusters, so
+    the NLCE summation reads both uniformly. ``attrs`` (optional) are
+    written on ``/eigendata``.
     """
     if not _HAS_H5PY:
         raise RuntimeError("h5py is required to write ed_results.h5")
@@ -232,6 +237,8 @@ def _write_thermo_results(
         grp.attrs["hilbert_dim"] = int(hilbert_dim)
         grp.attrs["num_sites"] = int(num_sites)
         grp.attrs["method"] = str(method)
+        for k, v in (attrs or {}).items():
+            grp.attrs[k] = v
         tgrp = f.create_group("thermodynamics")
         tgrp.create_dataset("temperatures", data=np.asarray(res.temperatures))
         tgrp.create_dataset("energy", data=np.asarray(res.energy))
@@ -307,6 +314,25 @@ def run_ed_in_process(
                     "Hamiltonian step with the same --observables")
             obs_ops.append(read_qed_operator(odir, int(num_sites)))
         hilbert_dim = 1 << int(num_sites)
+        rtf = read_disorder_spec(ham_subdir)
+        if rtf is not None:
+            # Quenched random transverse field: average E, C, S, F and every observable over
+            # the cluster's realizations (each solved exactly), store the means as P(T) curves
+            # with their standard errors; the summation subtracts the averages.
+            from ..ed.thermo import ThermoResult
+            T = _temperature_grid(options)
+            r = disorder_average(read_operator(ham_subdir, int(num_sites)), rtf, T, obs_ops,
+                                 device=getattr(options, "device", "cpu"),
+                                 point_group=str(getattr(options, "point_group", "auto")),
+                                 log_tag=log_tag)
+            res = ThermoResult(T, r["energy"], r["specific_heat"], r["entropy"],
+                               r["free_energy"], -r["free_energy"] / T,
+                               std_error=r["std_error"], observables=r["observables"])
+            _write_thermo_results(out_subdir, res, int(num_sites), hilbert_dim,
+                                  method="DISORDER_AVG", observable_names=obs_names,
+                                  attrs={"disorder": json.dumps(rtf, sort_keys=True),
+                                         "disorder_samples": int(r["samples"])})
+            return _store_and_return(cache, cache_key, output_dir, log_tag)
         cutoff = int(getattr(options, "oftlm_cutoff", 1 << 15))
         # ONE symmetry resolution per cluster: the same ClusterSymmetry
         # feeds the feasibility plan AND the solve, so the router can no
@@ -397,7 +423,11 @@ def run_ed_in_process(
         )
         return False
 
-    # ----- cache store -----
+    return _store_and_return(cache, cache_key, output_dir, log_tag)
+
+
+def _store_and_return(cache, cache_key, output_dir: str, log_tag: str) -> bool:
+    """Persist a successful cluster result in the eigenvalue cache (failures are non-fatal)."""
     if cache is not None and cache_key is not None:
         try:
             cache.store(cache_key, output_dir)

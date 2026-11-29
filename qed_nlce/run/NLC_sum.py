@@ -11,6 +11,15 @@ and the per-site result to order n is ``S_n = sum_{order(c) <= n} L(c) W(c)``.
 Properties: ``energy``, ``specific_heat``, ``entropy``, ``free_energy`` and every observable
 listed with ``--observables`` (stored per cluster under ``/thermodynamics/observables/<name>``).
 
+Standard errors. Clusters with per-temperature ``std_error_*`` curves carry independent noise.
+For disorder averages (``method = DISORDER_AVG``, :mod:`qed_nlce.ed.disorder`) every partial sum,
+and the Euler estimate, is a fixed linear combination ``sum_d a_d P(d)`` of the clusters' averages,
+so its variance ``sum_d a_d^2 sigma_d^2`` is computed exactly; ``nlc_partial_sums_<prop>_stderr.txt``
+holds the standard error of every partial sum (Wynn, being nonlinear, is given that of the last
+bare sum). For OFTLM results the older estimate is kept: each weight's variance is its own plus
+``Y_cs^2`` times its subclusters', and the sum adds ``L(c)^2`` times these (covariances between
+weights neglected).
+
 Order 0 (single sites) is part of the expansion when the cluster set has it; partial sums run
 from the lowest order present. Resummation (:mod:`qed_nlce.core.resummation`) acts on the partial
 sums from ``--resum_min_order`` (default 1) on. Outputs per property ``nlc_<prop>.txt``
@@ -197,6 +206,7 @@ class NLCExpansion:
                 if isinstance(method, bytes):
                     method = method.decode()
                 info["is_stochastic"] = str(method).upper() == "OFTLM"
+                info["disorder_avg"] = str(method).upper() == "DISORDER_AVG"
 
     def read_subcluster_info(self):
         self.subcluster_info = {}
@@ -338,6 +348,11 @@ class NLCExpansion:
         self.weights = {p: {} for p in self.properties}
         self.weight_errs2 = {p: {} for p in self.properties}
         self.valid_weights = set()
+        # Disorder averages: track every weight as a linear combination of cluster averages,
+        # W(c) = sum_d coef[c][d] P(d), for exact error propagation (module docstring).
+        self.linear_errors = any(i.get("disorder_avg") for i in self.clusters.values())
+        self.coef = {}
+        self.cluster_var = {p: {} for p in self.properties}
         for cid, order in order_list:
             info = self.clusters[cid]
             if info.get("eigenvalues") is None and "thermo_pt" not in info:
@@ -350,14 +365,28 @@ class NLCExpansion:
                 continue
             q = self._cluster_quantities(cid)
             errs = self._cluster_errors(cid)
+            if self.linear_errors:
+                coef = {cid: 1.0}
+                for s, y in subs.items():
+                    for d, a in self.coef[s].items():
+                        coef[d] = coef.get(d, 0.0) - y * a
+                self.coef[cid] = coef
             for prop in self.properties:
                 w = np.array(q[prop], dtype=float)
                 e2 = np.square(errs[prop]) if errs and prop in errs else None
                 for s, y in subs.items():
                     w = w - y * self.weights[prop][s]
                     se = self.weight_errs2[prop].get(s)
-                    if se is not None:
+                    if se is not None and not self.linear_errors:
                         e2 = (0 if e2 is None else e2) + y * y * se
+                if self.linear_errors:
+                    var = self.cluster_var[prop]
+                    if e2 is not None:
+                        var[cid] = e2
+                    e2 = None
+                    for d, a in coef.items():
+                        if d in var:
+                            e2 = (0 if e2 is None else e2) + a * a * var[d]
                 self.weights[prop][cid] = w
                 if e2 is not None and np.any(e2 > 0):
                     self.weight_errs2[prop][cid] = e2
@@ -385,6 +414,22 @@ class NLCExpansion:
             by_order[o] = by_order[o] + w * self.clusters[cid]["multiplicity"]
         return dict(by_order)
 
+    def _sum_coefficients(self, orders, order_cutoff=None):
+        """(cluster ids, A) with A[k, j] the coefficient of cluster j's average in the partial
+        sum through ``orders[k]`` (linear error propagation; disorder averages only)."""
+        ids = sorted(self.coef)
+        col = {d: j for j, d in enumerate(ids)}
+        A = np.zeros((len(orders), len(ids)))
+        for cid, coef in self.coef.items():
+            o = self.clusters[cid]["order"]
+            if order_cutoff is not None and o > order_cutoff:
+                continue
+            rows = [k for k, ok in enumerate(orders) if ok >= o]
+            L = self.clusters[cid]["multiplicity"]
+            for d, a in coef.items():
+                A[rows, col[d]] += L * a
+        return ids, A
+
     def partial_sums(self, prop, order_cutoff=None):
         """(orders, S) with S[k] the per-site sum through orders[k]."""
         return partial_sums_from_orders(self.order_contributions(prop, order_cutoff))
@@ -404,6 +449,7 @@ class NLCExpansion:
     wynn_cycles = 2
     resum_min_order = 1
     trust_tol = 0.01
+    linear_errors = False       # set by calculate_weights (disorder averages present)
 
     def sum_nlc(self, resummation_method="euler", order_cutoff=None, fix_negative_cv=False):
         method = _RESUM_ALIAS.get(resummation_method, resummation_method)
@@ -442,6 +488,21 @@ class NLCExpansion:
                 results[prop] = results[f"{prop}_wynn"].copy()
             else:
                 raise ValueError(f"unknown resummation method {resummation_method!r}")
+            if self.linear_errors:
+                var = self.cluster_var.get(prop) or {}
+                if var:
+                    ids, A = self._sum_coefficients(orders, order_cutoff)
+                    V = np.array([var.get(d, np.zeros_like(self.temp_values)) for d in ids])
+                    var_S = (A * A) @ V                     # [order, T]
+                    results[f"{prop}_partial_stderr"] = np.sqrt(var_S)
+                    if method_p == "euler":
+                        e = euler_sum(A[sel], self.euler_terms)
+                        tot2 = (e * e) @ V
+                    else:                                   # direct (exact) or wynn (bare last)
+                        tot2 = var_S[-1]
+                    if np.any(tot2 > 0):
+                        results[f"{prop}_stderr"] = np.sqrt(tot2)
+                continue
             errs2 = self.weight_errs2.get(prop) or {}
             tot2 = np.zeros_like(self.temp_values)
             for cid, e2 in errs2.items():
@@ -520,6 +581,13 @@ def write_outputs(nlc: NLCExpansion, results: dict, output_dir: str, plot: bool 
                 f.write("# Temperature" + "".join(f"\torder_{o}" for o in results["orders"]) + "\n")
                 for i, t in enumerate(T):
                     f.write(f"{t:.16e}" + "".join(f"\t{S[k, i]:.16e}" for k in range(S.shape[0])) + "\n")
+        E = results.get(f"{prop}_partial_stderr")
+        if E is not None:
+            with open(os.path.join(output_dir, f"nlc_partial_sums_{prop}_stderr.txt"), "w") as f:
+                f.write("# Standard error of each partial sum (disorder sampling)\n")
+                f.write("# Temperature" + "".join(f"\torder_{o}" for o in results["orders"]) + "\n")
+                for i, t in enumerate(T):
+                    f.write(f"{t:.16e}" + "".join(f"\t{E[k, i]:.8e}" for k in range(E.shape[0])) + "\n")
     props = [p for p in nlc.properties if f"{p}_euler" in results]
     with open(os.path.join(output_dir, "nlc_resummation_comparison.txt"), "w") as f:
         f.write("# Per-temperature comparison of resummation schemes (Euler on the last "

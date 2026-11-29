@@ -256,12 +256,13 @@ def _device_or_host(qed, solve, device: str, what: str, log_tag: str, n: int):
 
 
 def thermal_exact(qop, cs: ClusterSymmetry, T, observables=(), *, device: str = "cpu",
-                  point_group: str = "auto", log_tag: str = "engine") -> dict:
+                  point_group: str = "auto", log_tag: str = "engine", verbose: bool = True) -> dict:
     """Exact thermodynamics AND thermal averages <O>(T) of ``observables`` (native qed operators)
     on the grid ``T``, from every symmetry block's eigenpairs (``qed.thermal(method="exact")``
     with the same resolved symmetry as :func:`full_spectrum`). Returns cluster totals
     ``energy, specific_heat, entropy, free_energy`` and ``observables`` [n_obs, n_T] (real).
-    A failed device solve is retried on the host (:func:`_device_or_host`)."""
+    A failed device solve is retried on the host (:func:`_device_or_host`). ``verbose=False``
+    logs the timing line at DEBUG (disorder samples call this once per realization)."""
     qed = _qed()
     pg, sym = _symmetry(qed, cs, point_group)
     t0 = time.monotonic()
@@ -281,7 +282,8 @@ def thermal_exact(qop, cs: ClusterSymmetry, T, observables=(), *, device: str = 
             raise RuntimeError(f"[{log_tag}] thermal average of a Hermitian observable has an "
                                f"imaginary part {float(np.max(np.abs(Oc.imag))):.3g}")
         O = Oc.real
-    logging.info("[%s] N=%d exact thermal (|A|=%d, residues=%d, point_group=%s, %d observables): "
+    log = logging.info if verbose else logging.debug
+    log("[%s] N=%d exact thermal (|A|=%d, residues=%d, point_group=%s, %d observables): "
                  "%.2fs", log_tag, int(qop.num_sites), cs.abelian_size, cs.num_residues, pg,
                  len(observables or ()), time.monotonic() - t0)
     return {"energy": np.asarray(res.E, float), "specific_heat": np.asarray(res.C, float),
@@ -290,12 +292,12 @@ def thermal_exact(qop, cs: ClusterSymmetry, T, observables=(), *, device: str = 
 
 
 def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group: str = "auto",
-                  log_tag: str = "engine") -> np.ndarray:
+                  log_tag: str = "engine", verbose: bool = True) -> np.ndarray:
     """Complete sorted eigenvalue spectrum via ONE ``qed.spectrum`` call carrying the resolved
     symmetry. ``point_group``: ``"auto"`` keeps the residues (little-group irreps), ``"off"``
     only the abelian part (the momenta); Sz / parity, the spin flip and the antiunitary folds are
     on ``"auto"`` either way. A failed device solve is retried on the host
-    (:func:`_device_or_host`)."""
+    (:func:`_device_or_host`). ``verbose=False`` logs the timing line at DEBUG."""
     qed = _qed()
     n = int(qop.num_sites)
     pg, sym = _symmetry(qed, cs, point_group)
@@ -308,7 +310,8 @@ def full_spectrum(qop, cs: ClusterSymmetry, *, device: str = "cpu", point_group:
         raise RuntimeError(
             f"[{log_tag}] qed.spectrum returned {evals.shape[0]} eigenvalues for N={n} sites, "
             f"expected {expected} (2**N) -- symmetry reduction dropped or duplicated states.")
-    logging.info("[%s] N=%d exact spectrum via qed.spectrum (|A|=%d, residues=%d, point_group=%s, "
+    log = logging.info if verbose else logging.debug
+    log("[%s] N=%d exact spectrum via qed.spectrum (|A|=%d, residues=%d, point_group=%s, "
                  "time_reversal=%s): %d eigenvalues, %.2fs", log_tag, n, cs.abelian_size,
                  cs.num_residues, pg, res.time_reversal, evals.shape[0], time.monotonic() - t0)
     return evals
