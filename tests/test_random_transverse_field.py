@@ -249,11 +249,10 @@ def test_single_site_is_the_two_level_average(tmp_path):
         _, E = _partial(base, 2, k, stderr=True)
         exact = np.zeros_like(T)
         for c, w in ((1.0, 0.25), (-1 / 3, 0.75)):
+            key, fac = ("sz", c) if k == "magnetization" else (k, 1.0)
             for i, t in enumerate(T):
-                g = (lambda D: _two_level(np.sqrt((h * c) ** 2 + D * D), h * c, t)["sz"] * c
-                     if k == "magnetization" else
-                     lambda D: _two_level(np.sqrt((h * c) ** 2 + D * D), h * c, t)[k])
-                exact[i] += w * _quad(spec, g)
+                exact[i] += w * fac * _quad(
+                    spec, lambda D: _two_level(np.sqrt((h * c) ** 2 + D * D), h * c, t)[key])
         assert np.all(E > 0)
         assert np.all(np.abs(S - exact[:, None]) < 5 * E + 1e-12), k
 
@@ -305,8 +304,9 @@ def _cubic16_qed(J, h, t):
 
 
 def test_16_site_builder_matches_qed_spin():
+    """H v of the two operators on random vectors of the full 2^16 space (a random field leaves
+    no symmetry, so its spectrum would need one 65536 x 65536 complex matrix)."""
     _need_qed()
-    from qed_nlce.ed.engine import full_spectrum, resolve_cluster_symmetry
     from qed_nlce.ed.oftlm import spinhalf_to_qed
     from qed_nlce.hamiltonians.cluster import ClusterData
     from qed_nlce.hamiltonians.pyrochlore import build_pyrochlore_operator
@@ -318,9 +318,13 @@ def test_16_site_builder_matches_qed_spin():
     for t in (np.full(16, 0.8 + 0j), 1.5 * rng.random(16) * np.exp(2j * np.pi * rng.random(16))):
         mine = spinhalf_to_qed(build_pyrochlore_operator(cd, **FULL, h=0.8, h_transverse=t))
         ref = _cubic16_qed(FULL, 0.8, t)
-        e1 = full_spectrum(mine, resolve_cluster_symmetry(mine))
-        e2 = full_spectrum(ref, resolve_cluster_symmetry(ref))
-        np.testing.assert_allclose(e1, e2, rtol=0, atol=1e-11 * np.max(np.abs(e2)))
+        for _ in range(3):
+            v = rng.standard_normal(1 << 16) + 1j * rng.standard_normal(1 << 16)
+            a, b = np.asarray(mine.apply(v)), np.asarray(ref.apply(v))
+            assert np.max(np.abs(a - b)) <= 1e-12 * np.max(np.abs(b))
+        # the transverse term is really there: without it the two differ
+        bare = spinhalf_to_qed(build_pyrochlore_operator(cd, **FULL, h=0.8))
+        assert np.max(np.abs(np.asarray(bare.apply(v)) - b)) > 1e-3 * np.max(np.abs(b))
 
 
 def test_uniform_field_agrees_with_16_site_cluster_where_converged(tmp_path):
