@@ -84,6 +84,12 @@ errors (`/eigendata` attribute `method = DISORDER_AVG`). The summation propagate
 (every partial sum is a fixed linear combination of the cluster averages): `nlc_<prop>.txt` gets
 a `Std_Error` column and `nlc_partial_sums_<prop>_stderr.txt` the error of every order. Cost:
 `samples` dense solves of dimension `2^N` per cluster; order 4 (13 sites) is the practical limit.
+Measured on 16 cores (AMD EPYC Turin, T2 with AOCL), per realization of one 13-site cluster: ~1 min
+with `fixed` phase and no observables, ~1.5 min with seven observables, 5-7 min with `random`
+phase (complex matrices). Clusters of up to 10 sites take about a second or less. Because every
+cluster draws its own realizations, the subtraction adds up the sampling noise of all of them:
+check `nlc_partial_sums_<prop>_stderr.txt` and the "noise-dominated" warnings in `summation.log`
+before reading an order's increment.
 
 ```bash
 qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 3 --Jzz 1.0 --Jxx 0 --Jyy 0 \
