@@ -105,6 +105,43 @@ qed-nlce --geometry triangular_triangle --pipeline full_ed --max_order 7 \
          --thermo --base_dir output/tri_aniso_o7
 ```
 
+### Any lattice from a model file (`--model`)
+
+`qed-nlce --model FILE --expansion EXP --max_order N` expands any spin-1/2 lattice model written in the
+`spin_model/1` lattice form: a unit cell (primitive vectors in 1, 2 or 3 dimensions, basis sites, optional local
+frames), bond types (pairs of basis sites with a cell displacement, or neighbour shells), plaquette types, and terms
+of any kind and range on them (exchange matrices, fields, products of spin operators on any number of sites). The
+file's reference reader, the `spin_model` package, must be importable; the file's `cluster` is not used (the
+expansion is on the infinite lattice). Without `--geometry`, `--model` names this file (with
+`--geometry triangular_triangle` it keeps its old meaning).
+
+| `--expansion` | clusters of order n | Hamiltonian of a cluster | refused |
+| --- | --- | --- | --- |
+| `site` | n connected sites | every term whose sites all lie in the cluster | nothing (any term) |
+| `bond` | n connected two-site bonds; order 0 = single sites | the terms of its bonds, the site terms of its sites | terms on three or more sites |
+| `A[,B,...]` (bond or plaquette types of the file) | n connected instances of these types (sharing a site); order 0 = single sites | the terms lying inside one of its instances, the site terms of its sites | terms that lie inside no instance |
+
+Clusters are enumerated on the infinite lattice, one per translation class; two clusters are merged when a
+relabelling of sites maps one Hamiltonian onto the other term by term (a nauty certificate), so no symmetry is
+assumed. Each cluster is diagonalized completely with QED_Spin (`qed.spectrum`, with the symmetries it finds).
+Output in `--base_dir`: `nlce_spin_model.json` (model name, the file's SHA-256 and model hash, the spin_model and
+T3 commits, the cluster table with lattice constants and subcluster counts, the partial sums, Euler and Wynn
+estimates) and `nlc_partial_sums_<prop>.txt` (T, then the per-site sum at each order) for `energy`,
+`specific_heat`, `entropy`, `free_energy`. Temperatures and energies are in the file's energy unit, k_B = 1; the
+file's constant (per unit cell) is added to E and F.
+
+```bash
+qed-nlce --model square_heisenberg.json --expansion site --max_order 12 --workers 8 --base_dir out/sq
+qed-nlce --model pyrochlore.json --expansion up,down --max_order 4 --base_dir out/pyro    # tetrahedra
+```
+
+The built-in geometries are special cases: `qed_nlce.spinmodel.examples` writes their models as files
+(`pyrochlore_document`, `triangular_document`), and `--expansion up,down` (pyrochlore) or `up` (triangular) gives
+the same clusters and partial sums as `--geometry pyrochlore` / `triangular_triangle` (tests/test_spin_model_nlce.py,
+scripts/validate_spin_model_nlce.py). Unlike `triangular_triangle`, the triangle expansion here refuses a J2 bond,
+which lies in no triangle; use `--expansion site` for J1-J2 models. Observables other than E, C, S, F, the cache
+and the OFTLM tier are not available on this path yet.
+
 ---
 
 ## 3. Symmetry blocking

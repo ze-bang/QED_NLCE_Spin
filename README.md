@@ -33,7 +33,14 @@ qed-nlce --geometry triangular_triangle --pipeline full_ed \
 qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 5 \
          --Jxx 1.0 --Jyy 1.0 --Jzz 1.0 --thermo \
          --base_dir output/pyro_full_o5
+
+# any spin-1/2 lattice model from a spin_model/1 lattice-form file (needs the spin_model package)
+qed-nlce --model square_heisenberg.json --expansion site --max_order 12 --base_dir output/square_site_o12
 ```
+
+`--model` reads a `spin_model/1` lattice-form file (any unit cell, bonds, plaquettes and terms) and expands it by
+sites, bonds or the file's bond/plaquette types (`--expansion site|bond|A,B`); terms an expansion cannot place are
+refused with the reason. See docs/USAGE.md, "Any lattice from a model file".
 
 ## Two-tier ED dispatch
 
@@ -116,6 +123,7 @@ Conventions and validation: `docs/USAGE.md` and `docs/audit_2026-11.md`.
 | `qed_nlce.prep` | Cluster generators (graph enumeration, bond-colored certificates). |
 | `qed_nlce.run` | NLCE summation kernels + per-lattice driver scripts. |
 | `qed_nlce.analysis` | Convergence diagnostics, fitting drivers, plot helpers. |
+| `qed_nlce.spinmodel` | Any lattice from a `spin_model/1` file (`--model`): infinite-lattice enumeration for the site, bond and plaquette expansions, Hamiltonian-certificate dedup, sums. |
 | `qed_nlce.cli` / `qed_nlce.__main__` | Unified `qed-nlce` CLI. |
 
 ## Testing
