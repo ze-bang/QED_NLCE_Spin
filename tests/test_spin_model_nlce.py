@@ -235,12 +235,18 @@ def _builtin_partial_sums(tmp_path, tag, argv, order, triangular=False):
     return a[:, 0], out
 
 
-def _assert_same(T, old, res):
+def _assert_same(T, old, res, var_atol=None):
+    """Partial sums equal to 1e-12. ``var_atol``: the triangular kernel computes C = (<E^2> - <E>^2) / T^2 from the
+    raw eigenvalues, so its variance C T^2 carries an absolute rounding error ~ eps <E^2> per cluster (this path and
+    the pyrochlore kernel take the variance about the mean); C is then compared as C T^2 to ``var_atol``."""
     np.testing.assert_allclose(np.asarray(res["T"]), T, rtol=1e-14)
     for p, S_old in old.items():
         S_new = np.asarray(res["partial_sums"][p])
         assert S_new.shape == S_old.shape, p
-        np.testing.assert_allclose(S_new, S_old, rtol=1e-12, atol=1e-12, err_msg=p)
+        if p == "specific_heat" and var_atol is not None:
+            np.testing.assert_allclose(S_new * T ** 2, S_old * T ** 2, rtol=1e-12, atol=var_atol, err_msg=p)
+        else:
+            np.testing.assert_allclose(S_new, S_old, rtol=1e-12, atol=1e-12, err_msg=p)
 
 
 def test_same_numbers_as_the_pyrochlore_geometry(tmp_path):
@@ -258,7 +264,7 @@ def test_same_numbers_as_the_triangular_geometry(tmp_path):
     T, old = _builtin_partial_sums(tmp_path, "tri", ["--geometry=triangular_triangle", "--model=xxz_j1j2",
                                                      "--J1=1.0", "--Jz_ratio=0.7", "--h=0.3"], 4, triangular=True)
     res = _nlce(triangular_document(J1=1.0, Jz_ratio=0.7, h=0.3), "up", 4, T)
-    _assert_same(T, old, res)
+    _assert_same(T, old, res, var_atol=1e-11)
 
 
 def test_cli_writes_one_json_and_refuses_with_status_2(tmp_path):
