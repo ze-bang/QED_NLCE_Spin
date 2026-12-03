@@ -65,7 +65,7 @@ def main(argv=None) -> int:
     plain = nlc_sum.spectrum_thermodynamics
     rng = np.random.default_rng(a.seed)
     old = SimpleNamespace(temp_values=T, e_scale=1.0, SI=False)
-    from qed_nlce.run.NLC_sum_triangular import NLCExpansion
+    from qed_nlce.run.NLC_sum_triangular import NLCExpansionTriangular as NLCExpansion
     mode = {"m": "ref"}
 
     def patched(evals, Tg, **kw):
