@@ -1,0 +1,232 @@
+"""NLCE of any spin-1/2 lattice model given as a ``spin_model/1`` lattice-form file.
+
+    qed-nlce --model model.json --expansion site|bond|<bond or plaquette types> --max_order N [--base_dir DIR]
+
+Steps: read the file (:mod:`.lattice`), enumerate the distinct clusters with their lattice constants and
+subclusters (:mod:`.clusters`), diagonalize every cluster completely with QED_Spin (``qed.spectrum`` with the
+symmetries ``qed.find_symmetries`` resolves, through :mod:`qed_nlce.ed.engine`), and sum. For every cluster c and
+property P (energy E, specific heat C, entropy S, free energy F, cluster totals, k_B = 1)
+
+    W(c) = P(c) - sum_s Y_cs W(s),        S_n = sum_{order(c) <= n} L(c) W(c)
+
+with Y_cs the number of embeddings of subcluster s in c and L(c) the embeddings of c per lattice site; S_n is the
+per-site property at order n. Temperatures are in the file's energy unit. The constant energy shift of the file
+(per unit cell) is added to E and F per site.
+
+Output in ``--base_dir``: ``nlce_spin_model.json`` (model, provenance, cluster table, temperature grid, partial
+sums, Euler and Wynn estimates) and ``nlc_partial_sums_<prop>.txt`` (T, S_n per order) for E, C, S, F.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .clusters import enumerate_clusters
+from .lattice import LatticeModel, RefusedModel, import_spin_model
+
+__all__ = ["main", "run", "cluster_document", "t3_commit"]
+
+PROPS = ("energy", "specific_heat", "entropy", "free_energy")
+FORMAT = "qed_nlce.spin_model_nlce/1"
+
+
+def t3_commit() -> str:
+    root = Path(__file__).resolve().parents[2]
+    f = root / "T3_COMMIT"
+    if f.exists():
+        return f.read_text().strip()
+    try:
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True,
+                           text=True, timeout=10)
+        dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        return (r.stdout.strip() or "unknown") + ("+dirty" if dirty else "")
+    except Exception:
+        return "unknown"
+
+
+def cluster_document(n_sites: int, products, name: str = "", energy_unit: str = "") -> dict:
+    """The explicit-form ``spin_model/1`` document of one cluster Hamiltonian."""
+    return {"format": "spin_model/1", "name": name, "energy_unit": energy_unit, "N": int(n_sites), "S": 0.5,
+            "terms": [{"c": [float(c.real), float(c.imag)], "ops": [[o, int(i)] for o, i in ops]}
+                      for c, ops in products]}
+
+
+def _cluster_thermo(task):
+    """Worker: (cid, n_sites, products, T, device, point_group) -> (cid, {prop: array}, info)."""
+    cid, n, products, T, device, point_group = task
+    from ..run.NLC_sum import spectrum_thermodynamics
+    t0 = time.monotonic()
+    if not products:
+        evals = np.zeros(1 << n)
+        info = {"solver": "none (no terms)"}
+    else:
+        sm = import_spin_model()
+        from spin_model.qed_export import to_qed_operator
+        from ..ed import engine
+        m = sm.load(cluster_document(n, products))
+        qop, const = to_qed_operator(m)
+        cs = engine.resolve_cluster_symmetry(qop)
+        evals = engine.full_spectrum(qop, cs, device=device, point_group=point_group,
+                                     log_tag=f"cluster {cid}", verbose=False) + float(np.real(const))
+        info = {"solver": "qed.spectrum", "abelian": cs.abelian_size, "residues": cs.num_residues,
+                "sz_conserved": cs.sz_conserved, "hash": m.hash}
+    out = spectrum_thermodynamics(evals, T)
+    info["seconds"] = round(time.monotonic() - t0, 3)
+    info["e0"] = float(np.min(evals))
+    return cid, out, info
+
+
+def _init_worker(threads: int):
+    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "FLEXIBLAS_NUM_THREADS"):
+        os.environ[k] = str(threads)
+
+
+def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", point_group: str = "auto",
+        workers: int = 1, threads: int | None = None, euler_terms: int = 3, wynn_cycles: int = 2,
+        resum_min_order: int | None = None, enumerate_only: bool = False, log=print) -> dict:
+    """The NLCE of ``doc`` (module docstring); returns the result dictionary written to the JSON file."""
+    from ..core.resummation import euler_sum, wynn_epsilon
+
+    t_start = time.monotonic()
+    model = LatticeModel.from_document(doc, expansion)
+    cset = enumerate_clusters(model, max_order, log=log)
+    orders = sorted({c.order for c in cset.clusters})
+    res = {
+        "format": FORMAT,
+        "model": model.info,
+        "expansion": expansion,
+        "max_order": max_order,
+        "orders": orders,
+        "t3_commit": t3_commit(),
+        "constant_per_site": model.constant_per_site,
+        "embeddings_per_cell": {str(k): v for k, v in cset.embeddings_per_order.items()},
+        "clusters": cset.table(),
+    }
+    log(f"{len(cset.clusters)} distinct clusters, orders {orders[0]}..{orders[-1]}, largest "
+        f"{max(c.n_sites for c in cset.clusters)} sites ({time.monotonic() - t_start:.1f} s)")
+    if enumerate_only:
+        return res
+
+    T = np.asarray(T, dtype=float)
+    try:
+        import qed
+        res["qed_version"] = getattr(qed, "__version__", "unknown")
+    except ImportError as exc:  # pragma: no cover
+        raise ImportError("qed-nlce --model needs QED_Spin (import qed) for the cluster diagonalizations") from exc
+    tasks = [(c.cid, c.n_sites, c.products, T, device, point_group) for c in cset.clusters]
+    tasks.sort(key=lambda t: -t[1])
+    P, infos = {}, {}
+    if workers > 1:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        thr = threads or max(1, (os.cpu_count() or 1) // workers)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
+                                 initializer=_init_worker, initargs=(thr,)) as ex:
+            for cid, out, info in ex.map(_cluster_thermo, tasks):
+                P[cid], infos[cid] = out, info
+    else:
+        for t in tasks:
+            cid, out, info = _cluster_thermo(t)
+            P[cid], infos[cid] = out, info
+    for row in res["clusters"]:
+        row.update(infos[row["id"]])
+
+    # weights, in order of increasing cluster order
+    W = {}
+    for c in sorted(cset.clusters, key=lambda c: (c.order, c.cid)):
+        W[c.cid] = {p: P[c.cid][p] - sum(n * W[s][p] for s, n in c.sub.items()) for p in PROPS}
+    partial = {}
+    for p in PROPS:
+        rows, acc = [], np.zeros_like(T)
+        for o in orders:
+            acc = acc + sum(c.L * W[c.cid][p] for c in cset.clusters if c.order == o)
+            rows.append(acc.copy())
+        S = np.array(rows)
+        if p in ("energy", "free_energy"):
+            S = S + model.constant_per_site
+        partial[p] = S
+    lo = resum_min_order if resum_min_order is not None else (1 if orders[0] == 0 else orders[0])
+    seq = {p: partial[p][[k for k, o in enumerate(orders) if o >= lo]] for p in PROPS}
+    res["T"] = T.tolist()
+    res["partial_sums"] = {p: partial[p].tolist() for p in PROPS}
+    res["euler"] = {p: euler_sum(seq[p], euler_terms).tolist() for p in PROPS}
+    res["wynn"] = {p: wynn_epsilon(seq[p], wynn_cycles).tolist() for p in PROPS}
+    res["resummation"] = {"min_order": lo, "euler_terms": euler_terms, "wynn_cycles": wynn_cycles}
+    res["seconds"] = round(time.monotonic() - t_start, 2)
+    return res
+
+
+def write_outputs(res: dict, base_dir: str) -> None:
+    os.makedirs(base_dir, exist_ok=True)
+    with open(os.path.join(base_dir, "nlce_spin_model.json"), "w") as f:
+        json.dump(res, f, indent=1)
+    if "partial_sums" not in res:
+        return
+    T = np.asarray(res["T"])
+    head = (f"# {res['model'].get('name', '')} NLCE, {res['expansion']} expansion, per site; T and energies in "
+            f"units of {res['model'].get('energy_unit') or 'the couplings'} (k_B = 1); T3 {res['t3_commit']}\n"
+            "# Temperature" + "".join(f"\torder_{o}" for o in res["orders"]) + "\n")
+    for p in PROPS:
+        S = np.asarray(res["partial_sums"][p])
+        with open(os.path.join(base_dir, f"nlc_partial_sums_{p}.txt"), "w") as f:
+            f.write(head)
+            for i, t in enumerate(T):
+                f.write(f"{t:.16e}" + "".join(f"\t{S[k, i]:.16e}" for k in range(S.shape[0])) + "\n")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="qed-nlce --model",
+        description="NLCE thermodynamics of any spin-1/2 lattice model in a spin_model/1 lattice-form file.")
+    ap.add_argument("--model", "--spin_model", dest="model", required=True,
+                    help="spin_model/1 file in the lattice form (its 'cluster' is ignored: the NLCE uses the "
+                         "infinite lattice)")
+    ap.add_argument("--expansion", required=True,
+                    help="'site' (clusters of sites), 'bond' (clusters of two-site bonds, order 0 = sites), or "
+                         "bond/plaquette type names of the file, comma separated (e.g. 'up,down' for the "
+                         "tetrahedra of the pyrochlore lattice; order 0 = sites)")
+    ap.add_argument("--max_order", type=int, required=True,
+                    help="Largest order: number of sites (site expansion) or of bonds/plaquettes")
+    ap.add_argument("--base_dir", default="./nlce_spin_model", help="Output directory")
+    ap.add_argument("--temp_min", type=float, default=0.05)
+    ap.add_argument("--temp_max", type=float, default=50.0)
+    ap.add_argument("--temp_bins", type=int, default=100, help="Points on a log grid")
+    ap.add_argument("--device", default="cpu", choices=["cpu", "gpu"])
+    ap.add_argument("--point_group", default="auto", choices=["auto", "off"])
+    ap.add_argument("--workers", type=int, default=1, help="Clusters diagonalized at once (processes)")
+    ap.add_argument("--threads", type=int, default=None, help="Threads per worker (default: cores / workers)")
+    ap.add_argument("--euler_terms", type=int, default=3)
+    ap.add_argument("--wynn_cycles", type=int, default=2)
+    ap.add_argument("--resum_min_order", type=int, default=None)
+    ap.add_argument("--enumerate_only", action="store_true",
+                    help="Enumerate and write the cluster table only (no diagonalization)")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    with open(args.model) as f:
+        doc = json.load(f)
+    T = np.logspace(np.log10(args.temp_min), np.log10(args.temp_max), args.temp_bins)
+    try:
+        res = run(doc, args.expansion, args.max_order, T, device=args.device, point_group=args.point_group,
+                  workers=args.workers, threads=args.threads, euler_terms=args.euler_terms,
+                  wynn_cycles=args.wynn_cycles, resum_min_order=args.resum_min_order,
+                  enumerate_only=args.enumerate_only, log=lambda s: logging.info(s))
+    except RefusedModel as exc:
+        print(f"qed-nlce: refused: {exc}", file=sys.stderr)
+        return 2
+    res["model"]["file"] = os.path.abspath(args.model)
+    write_outputs(res, args.base_dir)
+    logging.info("wrote %s", args.base_dir)
+    return 0

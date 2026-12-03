@@ -213,6 +213,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
 
+    # Any lattice from a spin_model/1 file: `--model FILE` (or `--spin_model FILE`) without --geometry.
+    # (With --geometry triangular_triangle, --model keeps its old meaning: the triangular model's name.)
+    argv = list(argv)
+    has_geometry = any(a == "--geometry" or a.startswith("--geometry=") for a in argv)
+    if any(a in ("--spin_model", "--model") or a.startswith(("--spin_model=", "--model=")) for a in argv) \
+            and not has_geometry:
+        from qed_nlce.spinmodel.run import main as spin_model_main
+        return spin_model_main(argv)
+
     # First pass: parse only --list / --geometry / --pipeline so we
     # know which extra arg groups to install.
     pre = argparse.ArgumentParser(add_help=False)
