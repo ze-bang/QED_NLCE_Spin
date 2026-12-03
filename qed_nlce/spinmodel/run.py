@@ -173,7 +173,7 @@ def write_outputs(res: dict, base_dir: str) -> None:
         return
     T = np.asarray(res["T"])
     head = (f"# {res['model'].get('name', '')} NLCE, {res['expansion']} expansion, per site; T and energies in "
-            f"units of {res['model'].get('energy_unit') or 'the couplings'} (k_B = 1); T3 {res['t3_commit']}\n"
+            f"units of {res['model'].get('energy_unit') or 'the couplings'} (k_B = 1); QED_NLCE_Spin {res['t3_commit']}\n"
             "# Temperature" + "".join(f"\torder_{o}" for o in res["orders"]) + "\n")
     for p in PROPS:
         S = np.asarray(res["partial_sums"][p])

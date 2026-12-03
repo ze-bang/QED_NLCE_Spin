@@ -95,7 +95,7 @@ def main(argv=None) -> int:
         rep["observed"] = seen
     Path(a.out).write_text(json.dumps(rep, indent=1))
 
-    print(f"{a.case}, {exp} expansion, T3 {rep['t3_commit']}: change of the partial sums, per order")
+    print(f"{a.case}, {exp} expansion, QED_NLCE_Spin {rep['t3_commit']}: change of the partial sums, per order")
     print("order | eigenvalue noise eps*max|E|      | triangular-kernel formulas       | observed (validation)")
     print("      |  dE/max(1,E)  d(CT^2)   d(TS)   |  dE/max(1,E)  d(CT^2)   d(TS)   |  dE/max(1,E)  d(CT^2)   d(TS)")
     for k, o in enumerate(orders):

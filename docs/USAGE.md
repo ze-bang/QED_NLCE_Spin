@@ -125,7 +125,7 @@ Clusters are enumerated on the infinite lattice, one per translation class; two 
 relabelling of sites maps one Hamiltonian onto the other term by term (a nauty certificate), so no symmetry is
 assumed. Each cluster is diagonalized completely with QED_Spin (`qed.spectrum`, with the symmetries it finds).
 Output in `--base_dir`: `nlce_spin_model.json` (model name, the file's SHA-256 and model hash, the spin_model and
-T3 commits, the cluster table with lattice constants and subcluster counts, the partial sums, Euler and Wynn
+QED_NLCE_Spin commits, the cluster table with lattice constants and subcluster counts, the partial sums, Euler and Wynn
 estimates) and `nlc_partial_sums_<prop>.txt` (T, then the per-site sum at each order) for `energy`,
 `specific_heat`, `entropy`, `free_energy`. Temperatures and energies are in the file's energy unit, k_B = 1; the
 file's constant (per unit cell) is added to E and F.
