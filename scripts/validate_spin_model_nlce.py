@@ -77,22 +77,21 @@ def builtin(work: Path, tag: str, argv: list, order: int, T, triangular: bool) -
 
 
 def compare(old: dict, res: dict, T) -> dict:
-    out, worst = {}, 0.0
+    out = {}
     for p, S_old in old.items():
         S_new = np.asarray(res["partial_sums"][p])
         if S_new.shape != S_old.shape:
-            out[p] = {"shape_mismatch": [list(S_new.shape), list(S_old.shape)]}
-            worst = np.inf
-            continue
+            raise RuntimeError(f"{p}: partial sums of shape {S_new.shape} (--model) and {S_old.shape} (built-in)")
         rows = []
         for k, o in enumerate(res["orders"]):
             d = np.abs(S_new[k] - S_old[k]) / np.maximum(1.0, np.abs(S_old[k]))
             i = int(np.argmax(d))
             row = {"order": o, "max_rel_diff": float(d[i]), "at_T": float(T[i])}
-            if p == "specific_heat":
-                dv = np.abs(S_new[k] - S_old[k]) * T ** 2
+            if p in ("specific_heat", "entropy"):        # energy-scale forms C T^2 and T S
+                q = "CT2" if p == "specific_heat" else "TS"
+                dv = np.abs(S_new[k] - S_old[k]) * T ** (2 if p == "specific_heat" else 1)
                 j = int(np.argmax(dv))
-                row.update({"max_abs_diff_CT2": float(dv[j]), "CT2_at_T": float(T[j])})
+                row.update({f"max_abs_diff_{q}": float(dv[j]), f"{q}_at_T": float(T[j])})
             rows.append(row)
         out[p] = rows
     return out
@@ -110,13 +109,15 @@ def same_numbers(work: Path, cases, T, workers: int) -> dict:
         cmp = compare(old, res, T)
         worst = {p: max(r["max_rel_diff"] for r in rows) for p, rows in cmp.items() if isinstance(rows, list)}
         worst_var = max(r["max_abs_diff_CT2"] for r in cmp["specific_heat"])
+        worst_ts = max(r["max_abs_diff_TS"] for r in cmp["entropy"])
         n_old = len(list((work / tag).glob(f"clusters_order_{order}/cluster_info_order_{order}/cluster_*_order_*.dat")))
         report[tag] = {"order": order, "expansion": exp, "builtin_argv": argv, "worst_rel_diff": worst,
-                       "worst_abs_diff_CT2": worst_var, "per_order": cmp,
+                       "worst_abs_diff_CT2": worst_var, "worst_abs_diff_TS": worst_ts,
+                       "per_order": cmp,
                        "clusters_builtin": n_old, "clusters_model": len(res["clusters"]),
                        "seconds_builtin": round(t1 - t0, 1), "seconds_model": round(time.monotonic() - t1, 1),
                        "model_hash_default_cluster": res["model"].get("model_hash_default_cluster")}
-        log(f"{tag}: worst relative difference {worst}, worst |d(C T^2)| {worst_var:.3g}; "
+        log(f"{tag}: worst relative difference {worst}, worst |d(C T^2)| {worst_var:.3g}, |d(T S)| {worst_ts:.3g}; "
             f"clusters built-in {n_old}, --model {len(res['clusters'])}")
     return report
 
