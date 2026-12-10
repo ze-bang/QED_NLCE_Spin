@@ -54,13 +54,22 @@ external scripts importing ``from qed_nlce._common import ...``
 continue to work.
 """
 
+__version__ = "0.1.0"  # = pyproject.toml (tests/test_support.py checks)
+
 # core: abstractions + workflow orchestrator + ED bridge
 from . import core  # noqa: F401
 
 # legacy shim — re-exports from .core (kept for downstream callers)
 from . import _common  # noqa: F401
 
-__all__ = ["core", "_common"]
+__all__ = ["core", "_common", "support", "__version__"]
+
+
+def support(model, expansion=None, max_order=None) -> dict:
+    """The ``support/1`` answer: can this code run the spin_model/1 file ``model`` (a path, JSON string or
+    document), with which expansion and at what cost. See :mod:`qed_nlce.spinmodel.support`."""
+    from .spinmodel.support import support as _support
+    return _support(model, expansion=expansion, max_order=max_order)
 
 
 def _autodiscover_extensions() -> None:

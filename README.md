@@ -40,7 +40,9 @@ qed-nlce --model square_heisenberg.json --expansion site --max_order 12 --base_d
 
 `--model` reads a `spin_model/1` lattice-form file (any unit cell, bonds, plaquettes and terms) and expands it by
 sites, bonds or the file's bond/plaquette types (`--expansion site|bond|A,B`); terms an expansion cannot place are
-refused with the reason. See docs/USAGE.md, "Any lattice from a model file".
+refused with the reason. See docs/USAGE.md, "Any lattice from a model file". `qed-nlce --model FILE --support`
+(or `qed_nlce.support(FILE)`) answers without running whether the file can be expanded, as one `support/1` JSON
+document (docs/USAGE.md, "Can this code run a model file?").
 
 ## Two-tier ED dispatch
 

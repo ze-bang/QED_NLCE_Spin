@@ -93,7 +93,17 @@ class LatticeModel:
     # ------------------------------------------------------------------------------------------ construction
     @classmethod
     def from_document(cls, doc: dict, expansion: str) -> "LatticeModel":
+        """The infinite lattice of ``doc`` for ``expansion``. Everything this NLCE cannot do, including what the
+        reference reader rejects (an invalid document, a non-Hermitian H), raises :class:`RefusedModel` with the
+        reason: ``qed-nlce --model`` prints it, and ``--support`` gives the same sentence."""
         sm = import_spin_model()
+        try:
+            return cls._from_document(doc, expansion, sm)
+        except sm.ModelError as exc:
+            raise RefusedModel(str(exc)) from exc
+
+    @classmethod
+    def _from_document(cls, doc: dict, expansion: str, sm) -> "LatticeModel":
         if not isinstance(doc, dict) or doc.get("format") != sm.FORMAT:
             raise RefusedModel(f"not a {sm.FORMAT} document")
         if "lattice" not in doc:

@@ -142,6 +142,52 @@ scripts/validate_spin_model_nlce.py). Unlike `triangular_triangle`, the triangle
 which lies in no triangle; use `--expansion site` for J1-J2 models. Observables other than E, C, S, F, the cache
 and the OFTLM tier are not available on this path yet.
 
+#### Can this code run a model file? (`--support`)
+
+`qed-nlce --model FILE --support [--expansion EXP] [--max_order N]` prints one JSON document in the shared
+`support/1` shape and exits 0, without diagonalizing anything. The same answer comes from Python:
+`qed_nlce.support(model, expansion=None, max_order=None)`, where `model` is a file path, a JSON string or the
+document itself.
+
+```json
+{"schema": "support/1", "code": "QED_NLCE_Spin", "version": "0.1.0", "commit": "<git commit>",
+ "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
+ "tasks": {
+  "ground_state":   {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},
+  "spectrum":       {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},
+  "thermodynamics": {"can": true, "engine": "nlce:site",
+                     "cost": {"max_order": 3, "clusters": 3, "largest_cluster_sites": 3},
+                     "reasons": [], "approximation": "energy, heat capacity, entropy and free energy per site ..."},
+  "dynamics":        {"can": false, "...": "..."},
+  "quench":          {"can": false, "...": "..."},
+  "classical_order": {"can": false, "...": "..."}}}
+```
+
+- `tasks` lists six tasks. Only `thermodynamics` can be true: the expansion gives the energy, heat capacity,
+  entropy and free energy per site of the infinite lattice. Every other task is refused with the reason
+  "NLCE gives thermodynamics only".
+- `thermodynamics` is true exactly when `qed-nlce --model FILE --expansion EXP --max_order N` would run. The answer
+  reads the file through the same functions as a run, so each refusal of a run becomes its reason, word for word:
+  a spin other than 1/2, a file in the explicit form (the expansion needs the lattice form), a term the chosen
+  expansion cannot place, an expansion type the file does not declare, a document the `spin_model` reader rejects
+  (for example a non-Hermitian Hamiltonian), an unreadable file. A run prints the same sentence after
+  `qed-nlce: refused:` and exits with status 2. If QED_Spin does not import in this environment, that is a reason
+  too.
+- `engine` is `nlce:<expansion>`, the `--expansion` value to run with. Without `--expansion` the answer is for
+  `site`, which places every term of any spin-1/2 lattice-form file.
+- `cost`, given `--max_order`: `clusters`, the number of distinct clusters a run diagonalizes completely (all
+  orders, single sites included), and `largest_cluster_sites`, the number of sites of the largest one (its Hilbert
+  space has 2^n states before symmetry reduction). Without `--max_order`, `cost` is null. There is no core-hour or
+  memory estimate.
+- `approximation` says what a "can" gives up: the series is truncated at a finite order and is trustworthy at
+  temperatures where successive orders agree.
+- `model_hash` is the `spin_model` hash of the file (with its own cluster), null if the reader cannot load it.
+
+```bash
+qed-nlce --model square_j1j2.json --support                                 # can it run, with the site expansion?
+qed-nlce --model pyrochlore.json --support --expansion up,down --max_order 4  # and how many clusters at order 4
+```
+
 ---
 
 ## 3. Symmetry blocking

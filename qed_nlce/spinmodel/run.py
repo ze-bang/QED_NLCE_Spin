@@ -15,6 +15,9 @@ per-site property at order n. Temperatures are in the file's energy unit. The co
 
 Output in ``--base_dir``: ``nlce_spin_model.json`` (model, provenance, cluster table, temperature grid, partial
 sums, Euler and Wynn estimates) and ``nlc_partial_sums_<prop>.txt`` (T, S_n per order) for E, C, S, F.
+
+``qed-nlce --model FILE --support [--expansion EXP] [--max_order N]`` prints the ``support/1`` answer instead
+(:mod:`.support`): whether this code can run the file, from the same reading and refusals as a run.
 """
 from __future__ import annotations
 
@@ -32,7 +35,8 @@ import numpy as np
 from .clusters import enumerate_clusters
 from .lattice import LatticeModel, RefusedModel, import_spin_model
 
-__all__ = ["main", "run", "cluster_document", "t3_commit"]
+__all__ = ["main", "run", "cluster_document", "t3_commit", "read_document", "lattice_and_clusters",
+           "qed_unavailable"]
 
 PROPS = ("energy", "specific_heat", "entropy", "free_energy")
 FORMAT = "qed_nlce.spin_model_nlce/1"
@@ -51,6 +55,40 @@ def t3_commit() -> str:
         return (r.stdout.strip() or "unknown") + ("+dirty" if dirty else "")
     except Exception:
         return "unknown"
+
+
+def read_document(src) -> dict:
+    """The model document from a file path, a JSON string or a dict; an unreadable source is refused."""
+    if isinstance(src, dict):
+        return src
+    if isinstance(src, (str, os.PathLike)):
+        s = os.fspath(src)
+        try:
+            if s.lstrip().startswith("{"):
+                return json.loads(s)
+            with open(s) as f:
+                return json.load(f)
+        except (OSError, ValueError) as exc:
+            raise RefusedModel(f"cannot read the model file {s}: {exc}") from exc
+    raise RefusedModel(f"the model is a spin_model/1 file, JSON string or document, not a {type(src).__name__}")
+
+
+def lattice_and_clusters(doc: dict, expansion: str, max_order: int | None, log=None):
+    """(LatticeModel, ClusterSet or None): the reading and the enumeration shared by :func:`run` and the support
+    answer, so the two refuse the same models with the same reason (:class:`RefusedModel`)."""
+    model = LatticeModel.from_document(doc, expansion)
+    cset = enumerate_clusters(model, max_order, log=log) if max_order is not None else None
+    return model, cset
+
+
+def qed_unavailable() -> str | None:
+    """Why the cluster diagonalizations cannot run in this environment (QED_Spin does not import), or None."""
+    try:
+        import qed  # noqa: F401
+    except Exception as exc:  # ImportError, or a broken build
+        return (f"qed-nlce --model needs QED_Spin (import qed) for the cluster diagonalizations, and it does not "
+                f"import here: {type(exc).__name__}: {exc}")
+    return None
 
 
 def cluster_document(n_sites: int, products, name: str = "", energy_unit: str = "") -> dict:
@@ -97,8 +135,7 @@ def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", po
     from ..core.resummation import euler_sum, wynn_epsilon
 
     t_start = time.monotonic()
-    model = LatticeModel.from_document(doc, expansion)
-    cset = enumerate_clusters(model, max_order, log=log)
+    model, cset = lattice_and_clusters(doc, expansion, max_order, log=log)
     orders = sorted({c.order for c in cset.clusters})
     res = {
         "format": FORMAT,
@@ -117,11 +154,11 @@ def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", po
         return res
 
     T = np.asarray(T, dtype=float)
-    try:
-        import qed
-        res["qed_version"] = getattr(qed, "__version__", "unknown")
-    except ImportError as exc:  # pragma: no cover
-        raise ImportError("qed-nlce --model needs QED_Spin (import qed) for the cluster diagonalizations") from exc
+    why = qed_unavailable()
+    if why:  # pragma: no cover - environment dependent
+        raise ImportError(why)
+    import qed
+    res["qed_version"] = getattr(qed, "__version__", "unknown")
     tasks = [(c.cid, c.n_sites, c.products, T, device, point_group) for c in cset.clusters]
     tasks.sort(key=lambda t: -t[1])
     P, infos = {}, {}
@@ -190,12 +227,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--model", "--spin_model", dest="model", required=True,
                     help="spin_model/1 file in the lattice form (its 'cluster' is ignored: the NLCE uses the "
                          "infinite lattice)")
-    ap.add_argument("--expansion", required=True,
-                    help="'site' (clusters of sites), 'bond' (clusters of two-site bonds, order 0 = sites), or "
-                         "bond/plaquette type names of the file, comma separated (e.g. 'up,down' for the "
-                         "tetrahedra of the pyrochlore lattice; order 0 = sites)")
-    ap.add_argument("--max_order", type=int, required=True,
-                    help="Largest order: number of sites (site expansion) or of bonds/plaquettes")
+    ap.add_argument("--expansion", default=None,
+                    help="Required for a run. 'site' (clusters of sites), 'bond' (clusters of two-site bonds, order "
+                         "0 = sites), or bond/plaquette type names of the file, comma separated (e.g. 'up,down' for "
+                         "the tetrahedra of the pyrochlore lattice; order 0 = sites). With --support, default 'site'")
+    ap.add_argument("--max_order", type=int, default=None,
+                    help="Required for a run. Largest order: number of sites (site expansion) or of "
+                         "bonds/plaquettes. With --support, optional: gives the cost (clusters, largest cluster)")
+    ap.add_argument("--support", action="store_true",
+                    help="Print the support/1 answer (JSON) for this file and exit 0: which tasks this code can do "
+                         "with it, with which expansion, at what cost, and the reason for every refusal")
     ap.add_argument("--base_dir", default="./nlce_spin_model", help="Output directory")
     ap.add_argument("--temp_min", type=float, default=0.05)
     ap.add_argument("--temp_max", type=float, default=50.0)
@@ -213,12 +254,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if args.max_order is not None and args.max_order < 1:
+        ap.error("--max_order must be at least 1")
+    if args.support:
+        from .support import support
+        print(json.dumps(support(args.model, args.expansion, args.max_order), indent=1))
+        return 0
+    missing = [f for f, v in (("--expansion", args.expansion), ("--max_order", args.max_order)) if v is None]
+    if missing:
+        ap.error("the following arguments are required: " + ", ".join(missing))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    with open(args.model) as f:
-        doc = json.load(f)
     T = np.logspace(np.log10(args.temp_min), np.log10(args.temp_max), args.temp_bins)
     try:
+        doc = read_document(args.model)
         res = run(doc, args.expansion, args.max_order, T, device=args.device, point_group=args.point_group,
                   workers=args.workers, threads=args.threads, euler_terms=args.euler_terms,
                   wynn_cycles=args.wynn_cycles, resum_min_order=args.resum_min_order,
