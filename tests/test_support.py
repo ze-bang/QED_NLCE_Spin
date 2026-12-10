@@ -2,7 +2,8 @@
 
 Checked on every example file of the ``spin_model`` package (13) and on crafted refusals:
 * the document has the support/1 shape (schema, code, version, commit, model_hash, spin_model_version, the six
-  tasks with can / engine / cost / reasons), and the model hash is the reference reader's;
+  tasks with can / engine / cost / reasons; a cost carries core_hours and memory_gb), and the model hash is the
+  reference reader's;
 * only ``thermodynamics`` can be true, the other tasks say "NLCE gives thermodynamics only";
 * every "cannot" carries, word for word, the reason a real run prints when it refuses the same file with the same
   expansion (``qed-nlce: refused: ...``, exit status 2);
@@ -29,6 +30,7 @@ from qed_nlce.spinmodel.examples import triangular_document  # noqa: E402
 
 support_mod = importlib.import_module("qed_nlce.spinmodel.support")
 TASKS = ("ground_state", "spectrum", "thermodynamics", "dynamics", "quench", "classical_order")
+COST_KEYS = ("core_hours", "memory_gb", "max_order", "clusters", "largest_cluster_sites")
 EXAMPLES = sm.examples.names()
 SPIN_HALF = [n for n in EXAMPLES if all(sm.two_s(b.get("S", 0.5)) == 1
                                         for b in sm.examples.document(n)["lattice"]["basis"])]
@@ -101,6 +103,18 @@ def _cli_refusal(capsys, path, expansion, tmp_path) -> str:
     return lines[0][len("qed-nlce: refused: "):]
 
 
+def check_cost(cost: dict) -> bool:
+    """A support/1 cost: ``core_hours`` and ``memory_gb``, each a number >= 0 or null, are required (here both
+    null: no estimate); this code adds ``max_order``, ``clusters`` and ``largest_cluster_sites``."""
+    assert tuple(cost) == COST_KEYS
+    for k in ("core_hours", "memory_gb"):
+        assert cost[k] is None or (isinstance(cost[k], (int, float)) and not isinstance(cost[k], bool)
+                                   and cost[k] >= 0), k
+    assert cost["core_hours"] is None and cost["memory_gb"] is None
+    assert all(isinstance(cost[k], int) and not isinstance(cost[k], bool) and cost[k] > 0 for k in COST_KEYS[2:])
+    return True
+
+
 def check_schema(ans: dict) -> None:
     """The support/1 shape (a fixed, code-independent answer format)."""
     json.loads(json.dumps(ans))
@@ -117,8 +131,7 @@ def check_schema(ans: dict) -> None:
         assert all(isinstance(r, str) and r for r in t["reasons"])
         if t["can"]:
             assert t["reasons"] == [] and t["engine"].startswith("nlce:") and t["approximation"]
-            assert t["cost"] is None or (set(t["cost"]) == {"max_order", "clusters", "largest_cluster_sites"}
-                                         and all(isinstance(v, int) and v > 0 for v in t["cost"].values()))
+            assert t["cost"] is None or check_cost(t["cost"])
         else:
             assert t["reasons"] and t["engine"] is None and t["cost"] is None and "approximation" not in t
         if name != "thermodynamics":
@@ -143,7 +156,7 @@ def test_examples_schema_hash_and_cost(name, qed_ok, capsys):
         assert th["engine"] == "nlce:site"
         from qed_nlce.spinmodel import run
         res = run(sm.examples.document(name), "site", 2, [1.0], enumerate_only=True, log=lambda s: None)
-        assert th["cost"] == {"max_order": 2, "clusters": len(res["clusters"]),
+        assert th["cost"] == {"core_hours": None, "memory_gb": None, "max_order": 2, "clusters": len(res["clusters"]),
                               "largest_cluster_sites": max(c["n_sites"] for c in res["clusters"])}
         # no order, no cost
         assert _cli_support(capsys, path)["tasks"]["thermodynamics"]["cost"] is None
@@ -158,6 +171,19 @@ def test_every_cannot_gives_the_run_time_reason(name, qed_ok, capsys, tmp_path):
     th = ans["tasks"]["thermodynamics"]
     assert not th["can"]
     assert th["reasons"] == [_cli_refusal(capsys, path, exp, tmp_path)]
+
+
+def test_order_4_cost_has_the_support1_keys(qed_ok, capsys):
+    """Regression: with --max_order the cost lacked core_hours and memory_gb, which support/1 requires."""
+    path = str(sm.examples.path("square_j1j2"))
+    ans = _cli_support(capsys, path, max_order=4)
+    check_schema(ans)
+    assert ans["tasks"]["thermodynamics"]["cost"] == {"core_hours": None, "memory_gb": None, "max_order": 4,
+                                                      "clusters": 22, "largest_cluster_sites": 4}
+    no_order = _cli_support(capsys, path)
+    assert no_order["tasks"]["thermodynamics"]["cost"] is None
+    ans["tasks"]["thermodynamics"]["cost"] = None
+    assert ans == no_order
 
 
 def test_refusal_reasons_name_the_obstacle(qed_ok, tmp_path):
@@ -182,8 +208,8 @@ def test_python_call_takes_a_path_a_string_or_a_document(qed_ok):
     for a in answers:
         check_schema(a)
     assert all(a == answers[0] for a in answers)
-    assert answers[0]["tasks"]["thermodynamics"]["cost"] == {"max_order": 3, "clusters": 3,
-                                                             "largest_cluster_sites": 3}
+    assert answers[0]["tasks"]["thermodynamics"]["cost"] == {"core_hours": None, "memory_gb": None, "max_order": 3,
+                                                             "clusters": 3, "largest_cluster_sites": 3}
     tri = qed_nlce.support(sm.examples.document("triangular_chirality"), " up , down ")
     assert tri["tasks"]["thermodynamics"]["engine"] == "nlce:up,down"
     with pytest.raises(ValueError, match="max_order"):

@@ -11,7 +11,8 @@ The answer is one JSON document of the shared ``support/1`` shape, for the six t
     {"schema": "support/1", "code": "QED_NLCE_Spin", "version": "0.1.0", "commit": "<git commit>",
      "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
      "tasks": {"thermodynamics": {"can": true, "engine": "nlce:site",
-                                  "cost": {"max_order": 4, "clusters": 5, "largest_cluster_sites": 4},
+                                  "cost": {"core_hours": null, "memory_gb": null, "max_order": 4,
+                                           "clusters": 5, "largest_cluster_sites": 4},
                                   "reasons": [], "approximation": "..."},
                "ground_state": {"can": false, "engine": null, "cost": null,
                                 "reasons": ["NLCE gives thermodynamics only"]}, ...}}
@@ -25,9 +26,10 @@ The answer is one JSON document of the shared ``support/1`` shape, for the six t
   the reference reader rejects), plus the run's own check that QED_Spin imports.
 * ``engine`` is ``nlce:<expansion>``, the ``--expansion`` value a run would use. Without one the answer is for
   ``site``, which places every term of any spin-1/2 lattice-form file.
-* ``cost`` (with ``max_order``): the number of distinct clusters a run diagonalizes completely (all orders,
-  single sites included) and the number of sites of the largest; null without ``max_order``. There is no
-  core-hour or memory estimate.
+* ``cost`` (with ``max_order``): the two keys every support/1 cost carries, ``core_hours`` and ``memory_gb``,
+  both null (there is no core-hour or memory estimate), then ``max_order``, ``clusters``, the number of distinct
+  clusters a run diagonalizes completely (all orders, single sites included), and ``largest_cluster_sites``, the
+  number of sites of the largest. ``cost`` is null without ``max_order``.
 * ``approximation`` says what a "can" gives up: the series is truncated at a finite order.
 """
 from __future__ import annotations
@@ -76,8 +78,8 @@ def support(model, expansion: str | None = None, max_order: int | None = None) -
         doc = read_document(model)
         _, cset = lattice_and_clusters(doc, expansion, None if max_order is None else int(max_order))
         if cset is not None:
-            cost = {"max_order": int(max_order), "clusters": len(cset.clusters),
-                    "largest_cluster_sites": max(c.n_sites for c in cset.clusters)}
+            cost = {"core_hours": None, "memory_gb": None, "max_order": int(max_order),
+                    "clusters": len(cset.clusters), "largest_cluster_sites": max(c.n_sites for c in cset.clusters)}
     except (RefusedModel, ImportError) as exc:
         reasons.append(str(exc))
     except Exception as exc:  # a run stops with the same exception

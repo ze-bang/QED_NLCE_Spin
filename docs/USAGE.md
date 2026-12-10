@@ -156,7 +156,8 @@ document itself.
   "ground_state":   {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},
   "spectrum":       {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},
   "thermodynamics": {"can": true, "engine": "nlce:site",
-                     "cost": {"max_order": 3, "clusters": 3, "largest_cluster_sites": 3},
+                     "cost": {"core_hours": null, "memory_gb": null,
+                              "max_order": 3, "clusters": 3, "largest_cluster_sites": 3},
                      "reasons": [], "approximation": "energy, heat capacity, entropy and free energy per site ..."},
   "dynamics":        {"can": false, "...": "..."},
   "quench":          {"can": false, "...": "..."},
@@ -175,10 +176,11 @@ document itself.
   too.
 - `engine` is `nlce:<expansion>`, the `--expansion` value to run with. Without `--expansion` the answer is for
   `site`, which places every term of any spin-1/2 lattice-form file.
-- `cost`, given `--max_order`: `clusters`, the number of distinct clusters a run diagonalizes completely (all
-  orders, single sites included), and `largest_cluster_sites`, the number of sites of the largest one (its Hilbert
-  space has 2^n states before symmetry reduction). Without `--max_order`, `cost` is null. There is no core-hour or
-  memory estimate.
+- `cost`, given `--max_order`: `core_hours` and `memory_gb`, the two keys every `support/1` cost carries, both
+  null because there is no core-hour or memory estimate; `max_order`; `clusters`, the number of distinct clusters
+  a run diagonalizes completely (all orders, single sites included); and `largest_cluster_sites`, the number of
+  sites of the largest one (its Hilbert space has 2^n states before symmetry reduction). Without `--max_order`,
+  `cost` is null.
 - `approximation` says what a "can" gives up: the series is truncated at a finite order and is trustworthy at
   temperatures where successive orders agree.
 - `model_hash` is the `spin_model` hash of the file (with its own cluster), null if the reader cannot load it.
