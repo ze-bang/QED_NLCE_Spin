@@ -102,7 +102,7 @@ def _cli_refusal(capsys, path, expansion, tmp_path) -> str:
 
 
 def check_schema(ans: dict) -> None:
-    """The support/1 shape (fixed for the codes of the unified suite)."""
+    """The support/1 shape (a fixed, code-independent answer format)."""
     json.loads(json.dumps(ans))
     assert set(ans) == {"schema", "code", "version", "commit", "model_hash", "spin_model_version", "tasks"}
     assert ans["schema"] == "support/1" and ans["code"] == "QED_NLCE_Spin"
