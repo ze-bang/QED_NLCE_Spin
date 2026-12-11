@@ -267,12 +267,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if pre_args.cache_stats or pre_args.cache_prune or pre_args.cache_clear:
         return _run_cache_maintenance(pre_args)
 
-    # Pipeline now defaults to the SOTA ``auto`` hybrid (FULL <= 2**12,
-    # KPM-DOS above) when only --geometry was given. Geometry itself
-    # is still required (each lattice has its own cluster generator).
+    # --pipeline defaults to full_ed, the only registered pipeline. Geometry is still required (each
+    # lattice has its own cluster generator).
     if pre_args.geometry is not None and pre_args.pipeline is None:
-        # The only registered pipeline (there is no "auto" pipeline: the old default raised
-        # KeyError whenever --pipeline was omitted).
         pre_args.pipeline = "full_ed"
 
     if pre_args.geometry is None or pre_args.pipeline is None:
@@ -289,9 +286,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.add_argument("--geometry", type=str, required=True,
                             choices=list_geometries(),
                             help="Lattice geometry")
-        parser.add_argument("--pipeline", type=str, required=True,
+        parser.add_argument("--pipeline", type=str, default="full_ed",
                             choices=list_pipelines(),
-                            help="ED pipeline")
+                            help="ED pipeline (default: full_ed)")
         _add_common_arguments(parser)
         parser.parse_args(argv)  # will raise / print help and exit
         return 0
@@ -313,8 +310,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="List registered geometries and pipelines and exit")
     parser.add_argument("--geometry", type=str, required=True,
                         choices=list_geometries())
-    parser.add_argument("--pipeline", type=str, required=True,
-                        choices=list_pipelines())
+    parser.add_argument("--pipeline", type=str, default=pre_args.pipeline,
+                        choices=list_pipelines(), help="ED pipeline (default: full_ed)")
 
     _add_common_arguments(parser)
     before = {a.dest for a in parser._actions}

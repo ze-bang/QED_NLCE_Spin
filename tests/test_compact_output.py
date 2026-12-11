@@ -158,6 +158,17 @@ def test_retired_skip_flags_are_refused(tmp_path, capsys):
     assert not (tmp_path / "o").exists()
 
 
+def test_pipeline_may_be_left_out(tmp_path, capsys):
+    """--pipeline defaults to full_ed (the documented commands leave it out): without it the parser still reaches
+    the full argument set, here the refusal of a retired flag, instead of asking for --pipeline."""
+    from qed_nlce.cli import main as nlce_main
+    with pytest.raises(SystemExit) as ei:
+        nlce_main(["--geometry=pyrochlore", "--max_order=4", f"--base_dir={tmp_path / 'o'}", "--skip_ed"])
+    err = capsys.readouterr().err
+    assert ei.value.code == 2 and "retired" in err and "arguments are required" not in err
+    assert not (tmp_path / "o").exists()
+
+
 # ------------------------------------------------------------------------------------------- with qed
 
 @pytest.fixture
