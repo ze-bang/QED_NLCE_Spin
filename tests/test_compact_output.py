@@ -1,10 +1,12 @@
 """One run, one file: every ``qed-nlce`` run writes exactly ``nlce.h5`` and ``nlce.log``.
 
 Pure tests (no qed): parameter tables, the writer and reader, resumption bookkeeping, the converter of old
-text trees. With qed: an order-4 pyrochlore point (field and magnetization) and an order-4 triangular point equal
-the text tables of commit 7c059a3 (tests/data/ref_7c059a3) to 1e-12; a 10-point run equals 10 single-point runs
-and enumerates its clusters once; a run interrupted after 5 points resumes without recomputing them and ends
-with the same file; a failed point keeps its temporary folder and names it in nlce.log.
+text trees. With qed: an order-4 pyrochlore point (field and magnetization) equals the text tables of commit 7c059a3
+(tests/data/ref_7c059a3) to 1e-12, and an order-4 triangular point equals them to 1e-12 plus the rounding of the
+triangular kernel (see _assert_tri_close); the triangular point does not depend on how many ED workers ran or in
+what order they finished; a 10-point run equals 10 single-point runs and enumerates its clusters once; a run
+interrupted after 5 points resumes without recomputing them and ends with the same file; a failed point keeps its
+temporary folder and names it in nlce.log.
 """
 from __future__ import annotations
 
@@ -218,18 +220,78 @@ def test_order4_pyrochlore_point_equals_7c059a3(tmp_path, qed_env):
     assert "Step 4: NLCE summation" in log and "cluster generation" in log.lower()
 
 
+# The triangular kernel (run/NLC_sum_triangular.py, calculate_thermodynamic_quantities) forms E, S and C in one
+# pass from the raw, unshifted eigenvalues: C = (<E^2> - <E>^2)/T^2 and S = ln Z + (<E> - E0)/T. Their rounding is
+# about eps*|E0|, eps*|E0|/T and eps*E0^2/T^2 per cluster (eps = 2.2e-16, E0 the ground-state energy), added up
+# through the NLCE subtraction, and the eigenvalues themselves differ in their last bits between LAPACK builds. So
+# two machines agree on E, T*S and T^2*C (the energy variance) to a size that does not grow at low T, but C itself can
+# differ well above 1e-12 there: GitHub's runner (OpenBLAS) and the cluster node that made the reference (AOCL)
+# differ by up to 3.9e-11 in the order-4 C at T = 0.05-0.08 (2.1e-11 relative, 1.6e-13 in T^2*C). The summation
+# order is fixed (test_triangular_point_does_not_depend_on_worker_count), so one machine reproduces itself bit for
+# bit. The comparison therefore adds 1e-11 / T^k to the old 1e-12 tolerance, k = 0, 1, 2 for E, S, C: at least 60
+# times every difference seen, and still far below any change a wrong cluster, weight or column would make.
+TRI_PROPS = {"energy": 0, "entropy": 1, "specific_heat": 2}       # quantity -> k
+
+
+def _assert_tri_close(actual, desired, T, k, what):
+    """|actual - desired| <= 1e-12 (1 + |desired|) + 1e-11 / T^k, entry by entry (see the note above)."""
+    actual, desired = np.asarray(actual), np.asarray(desired)
+    tol = 1e-12 * (1.0 + np.abs(desired)) + 1e-11 / np.asarray(T) ** k
+    diff = np.abs(actual - desired)
+    bad = np.argwhere(~(diff <= tol))
+    assert bad.size == 0, (f"{what}: {len(bad)} of {diff.size} entries differ beyond the tolerance; worst "
+                           f"{float(np.max(diff / tol)):.3g} times it, at {[tuple(int(i) for i in b) for b in bad[:5]]}")
+
+
+def _assert_tri_equals_reference(p):
+    d = DATA / "tri" / "nlc_results_order_4"
+    for prop, k in TRI_PROPS.items():
+        a = np.loadtxt(d / f"nlc_{prop}_by_order.txt")
+        np.testing.assert_allclose(p["T"], a[:, 0], rtol=1e-15)
+        _assert_tri_close(p[prop]["partial"], a[:, 1:].T, a[:, 0], k, f"{prop} partial sums")
+        _assert_tri_close(p[prop]["value"], np.loadtxt(d / f"nlc_{prop}.txt")[:, 1], a[:, 0], k, f"{prop} value")
+
+
 def test_order4_triangular_point_equals_7c059a3(tmp_path, qed_env):
     out = tmp_path / "tri"
     assert _main([*TRI_REF, f"--base_dir={out}", "--no_cache", "--parallel", "--num_cores=8"]) == 0
     _assert_two_files(out, qed_env)
+    _assert_tri_equals_reference(qed_nlce.load(out)[0])
+
+
+def test_triangular_point_does_not_depend_on_worker_count(tmp_path, qed_env):
+    # 8 and 3 ED workers (one BLAS thread each) finish the clusters in different orders; each cluster's eigenvalues
+    # go to its own file and the kernel sums them in a fixed order, so the numbers are identical to the last bit.
+    runs = []
+    for n in (8, 3):
+        out = tmp_path / f"tri{n}"
+        assert _main([*TRI_REF, f"--base_dir={out}", "--no_cache", "--parallel", f"--num_cores={n}"]) == 0
+        runs.append(qed_nlce.load(out)[0])
+    a, b = runs
+    np.testing.assert_array_equal(a["T"], b["T"])
+    for prop in TRI_PROPS:
+        for what in ("partial", "value"):
+            np.testing.assert_array_equal(a[prop][what], b[prop][what], err_msg=f"{prop} {what}")
+
+
+def test_triangular_reference_holds_when_eigenvalues_change_in_their_last_bits(tmp_path, qed_env, monkeypatch):
+    # The cross-machine miss reproduced on one machine: each eigenvalue is moved by up to 4 units in its last place,
+    # as another LAPACK build may give it, before the kernel uses it. The order-4 C at low T moves by more than the
+    # old 1e-12 tolerance (the CI failure of 1ac1620) and stays within the reference comparison's tolerance.
+    from qed_nlce.run.NLC_sum_triangular import NLCExpansionTriangular as K
+    orig = K.calculate_thermodynamic_quantities
+    rng = np.random.default_rng(20261211)
+
+    def last_bits_moved(self, eigenvalues):
+        ev = np.asarray(eigenvalues, dtype=float)
+        return orig(self, ev * (1.0 + 4 * np.finfo(float).eps * rng.uniform(-1.0, 1.0, ev.shape)))
+    monkeypatch.setattr(K, "calculate_thermodynamic_quantities", last_bits_moved)
+    out = tmp_path / "tri"
+    assert _main([*TRI_REF, f"--base_dir={out}", "--no_cache", "--parallel", "--num_cores=8"]) == 0
     p = qed_nlce.load(out)[0]
-    d = DATA / "tri" / "nlc_results_order_4"
-    for prop in ("energy", "specific_heat", "entropy"):
-        a = np.loadtxt(d / f"nlc_{prop}_by_order.txt")
-        np.testing.assert_allclose(p["T"], a[:, 0], rtol=1e-15)
-        np.testing.assert_allclose(p[prop]["partial"], a[:, 1:].T, rtol=1e-12, atol=1e-12, err_msg=prop)
-        np.testing.assert_allclose(p[prop]["value"], np.loadtxt(d / f"nlc_{prop}.txt")[:, 1],
-                                   rtol=1e-12, atol=1e-12, err_msg=prop)
+    _assert_tri_equals_reference(p)
+    a = np.loadtxt(DATA / "tri" / "nlc_results_order_4" / "nlc_specific_heat_by_order.txt")[:, 1:].T
+    assert np.max(np.abs(p["specific_heat"]["partial"] - a)) > 1e-12
 
 
 GRID_BASE = ["--geometry=pyrochlore", "--pipeline=full_ed", "--max_order=2", "--h=0.3",
