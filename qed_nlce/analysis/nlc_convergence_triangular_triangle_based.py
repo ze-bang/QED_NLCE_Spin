@@ -74,54 +74,19 @@ def run_nlce_order(order, base_dir, model_params, workspace_root, visualize=Fals
 
 
 def load_nlce_results(order_dir, order):
-    """Load NLCE results from a completed calculation."""
-    # Results are stored in nlc_results_order_{order} subdirectory
-    nlc_dir = os.path.join(order_dir, f'nlc_results_order_{order}')
-    
-    # Try different possible filenames
-    possible_files = [
-        os.path.join(nlc_dir, 'nlc_energy.txt'),
-        os.path.join(order_dir, 'nlce_results', 'nlce_thermodynamics.txt'),
-    ]
-    
-    results_file = None
-    for f in possible_files:
-        if os.path.exists(f):
-            results_file = f
-            break
-    
-    if results_file is None:
-        return None
-    
+    """Load the NLCE results of a completed run (its nlce.h5)."""
     try:
-        data = np.loadtxt(results_file, comments='#')
-        
-        # Try to load other thermodynamic files
-        result = {
-            'temperature': data[:, 0],
-            'energy': data[:, 1] if data.shape[1] > 1 else None,
-        }
-        
-        # Load specific heat
-        cv_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
-        if os.path.exists(cv_file):
-            cv_data = np.loadtxt(cv_file, comments='#')
-            result['specific_heat'] = cv_data[:, 1]
-        else:
-            result['specific_heat'] = data[:, 2] if data.shape[1] > 2 else None
-        
-        # Load entropy
-        entropy_file = os.path.join(nlc_dir, 'nlc_entropy.txt')
-        if os.path.exists(entropy_file):
-            entropy_data = np.loadtxt(entropy_file, comments='#')
-            result['entropy'] = entropy_data[:, 1]
-        else:
-            result['entropy'] = data[:, 3] if data.shape[1] > 3 else None
-        
-        return result
+        import qed_nlce
+        p = qed_nlce.load(order_dir)[0]
     except Exception as e:
-        print(f"Error loading results from {results_file}: {e}")
+        print(f"Error loading results from {order_dir}/nlce.h5: {e}")
         return None
+    return {
+        'temperature': p['T'],
+        'energy': p['energy']['value'] if 'energy' in p else None,
+        'specific_heat': p['specific_heat']['value'] if 'specific_heat' in p else None,
+        'entropy': p['entropy']['value'] if 'entropy' in p else None,
+    }
 
 
 def plot_convergence(results_by_order, output_dir, model_name):

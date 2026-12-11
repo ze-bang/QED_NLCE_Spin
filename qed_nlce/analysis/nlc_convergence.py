@@ -172,19 +172,18 @@ def collect_and_plot_results(max_order, args):
     
     for order in range(1, max_order + 1):
         data_by_order_prop[order] = {}
-        nlc_dir = os.path.join(args.base_dir, f'order_{order}/nlc_results_order_{order}')
-        
-        for prop, filename in property_files.items():
-            file_path = os.path.join(nlc_dir, filename)
-            
-            if os.path.exists(file_path):
-                try:
-                    # Load data - skip the first line (header)
-                    data = np.loadtxt(file_path, comments='#')
-                    data_by_order_prop[order][prop] = data
-                    logging.info(f"Loaded {prop} data for order {order} from {filename}")
-                except Exception as e:
-                    logging.error(f"Error loading {prop} data for order {order}: {e}")
+        run_dir = os.path.join(args.base_dir, f'order_{order}')
+        try:
+            import qed_nlce
+            pt = qed_nlce.load(run_dir)[0]
+        except Exception as e:
+            logging.error(f"Error loading {run_dir}/nlce.h5: {e}")
+            continue
+        for prop in property_files:
+            if prop in pt:
+                cols = [pt["T"], pt[prop]["value"]] + ([pt[prop]["stderr"]] if "stderr" in pt[prop] else [])
+                data_by_order_prop[order][prop] = np.column_stack(cols)
+                logging.info(f"Loaded {prop} data for order {order} from {run_dir}/nlce.h5")
     
     # Plot each property
     for i, prop in enumerate(properties):

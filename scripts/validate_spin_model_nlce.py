@@ -64,13 +64,11 @@ def builtin(work: Path, tag: str, argv: list, order: int, T, triangular: bool) -
                     f"--num_cores={os.cpu_count()}"])
     if rc != 0:
         raise RuntimeError(f"built-in run {tag} failed ({rc})")
-    d = base / f"nlc_results_order_{order}"
-    out = {}
+    import qed_nlce
+    pt = qed_nlce.load(base)[0]
     props = ("energy", "specific_heat", "entropy") + (() if triangular else ("free_energy",))
-    for p in props:
-        a = np.loadtxt(d / (f"nlc_{p}_by_order.txt" if triangular else f"nlc_partial_sums_{p}.txt"))
-        out[p] = a[:, 1:].T
-        Tb = a[:, 0]
+    out = {p: pt[p]["partial"] for p in props}
+    Tb = pt["T"]
     if not np.allclose(Tb, T, rtol=1e-12):
         raise RuntimeError(f"{tag}: temperature grids differ")
     return out
@@ -110,7 +108,9 @@ def same_numbers(work: Path, cases, T, workers: int) -> dict:
         worst = {p: max(r["max_rel_diff"] for r in rows) for p, rows in cmp.items() if isinstance(rows, list)}
         worst_var = max(r["max_abs_diff_CT2"] for r in cmp["specific_heat"])
         worst_ts = max(r["max_abs_diff_TS"] for r in cmp["entropy"])
-        n_old = len(list((work / tag).glob(f"clusters_order_{order}/cluster_info_order_{order}/cluster_*_order_*.dat")))
+        import qed_nlce
+        b = qed_nlce.load(work / tag)
+        n_old = sum(1 for n in b.clusters[b[0]["cluster_set"]]["files"] if n.startswith("cluster_"))
         report[tag] = {"order": order, "expansion": exp, "builtin_argv": argv, "worst_rel_diff": worst,
                        "worst_abs_diff_CT2": worst_var, "worst_abs_diff_TS": worst_ts,
                        "per_order": cmp,

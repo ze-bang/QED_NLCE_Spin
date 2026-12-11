@@ -159,6 +159,16 @@ def is_rank_zero() -> bool:
         return True
 
 
+def bcast(obj):
+    """Rank 0's ``obj`` on every rank (``obj`` itself without MPI)."""
+    try:
+        from mpi4py import MPI
+    except ImportError:
+        return obj
+    comm = MPI.COMM_WORLD
+    return comm.bcast(obj, root=0) if comm.Get_size() > 1 else obj
+
+
 def barrier() -> None:
     """MPI barrier (no-op if MPI unavailable)."""
     try:

@@ -34,9 +34,18 @@ qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 5 \
          --Jxx 1.0 --Jyy 1.0 --Jzz 1.0 --thermo \
          --base_dir output/pyro_full_o5
 
+# a parameter grid is one run: one point per row of a table (columns = model options)
+qed-nlce --geometry pyrochlore --max_order 4 --thermo --points grid.txt --base_dir output/pyro_grid
+
 # any spin-1/2 lattice model from a spin_model/1 lattice-form file (needs the spin_model package)
 qed-nlce --model square_heisenberg.json --expansion site --max_order 12 --base_dir output/square_site_o12
 ```
+
+Every run writes exactly two files to `--base_dir`: `nlce.h5` (per point: temperature grid, partial sums,
+resummed curves, the run arguments; once: the cluster list, the code commits) and `nlce.log`. Intermediate files
+live in a temporary folder that is removed at the end. Read results with `qed_nlce.load("output/pyro_grid")`;
+a rerun into the same folder skips finished points. Old output trees convert with
+`python -m qed_nlce.convert OLD_FOLDER --out old.h5`. See docs/USAGE.md, "Output: one run, one file".
 
 `--model` reads a `spin_model/1` lattice-form file (any unit cell, bonds, plaquettes and terms) and expands it by
 sites, bonds or the file's bond/plaquette types (`--expansion site|bond|A,B`); terms an expansion cannot place are

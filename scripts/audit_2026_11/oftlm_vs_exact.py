@@ -13,20 +13,16 @@ grid = ["--temp_min=0.1", "--temp_max=50", "--temp_bins=40"]
 
 
 def run(tag, extra):
+    import qed_nlce
     base = os.path.join(root, tag)
-    d = os.path.join(base, f"nlc_results_order_{order}")
-    if not os.path.isfile(os.path.join(d, "nlc_partial_sums_specific_heat.txt")):
+    if not os.path.isfile(os.path.join(base, "nlce.h5")):
         assert main(["--geometry=pyrochlore", "--pipeline=full_ed", f"--max_order={order}",
                      f"--base_dir={base}", "--no_cache", "--parallel",
                      f"--num_cores={os.environ.get('SLURM_CPUS_PER_TASK', '4')}"]
                     + J + grid + extra) == 0
-    a = np.loadtxt(os.path.join(d, "nlc_partial_sums_specific_heat.txt"))
-    err = None
-    p = os.path.join(d, "nlc_specific_heat.txt")
-    b = np.loadtxt(p)
-    if b.shape[1] == 3:
-        err = b[:, 2]
-    return a[:, 0], a[:, 1:], err
+    p = qed_nlce.load(base)[0]
+    C = p["specific_heat"]
+    return p["T"], C["partial"].T, C.get("stderr")
 
 
 if __name__ == "__main__":

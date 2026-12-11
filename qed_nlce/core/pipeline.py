@@ -9,7 +9,7 @@ Lanczos-boosted eigensolve, FTLM, mTPQ, ...). It owns:
     (``--ftlm_samples``, ``--krylov_dim``, ``--lb_n_eigenvalues``, ...);
   * how to translate the user's CLI args + one cluster's site count
     into an :class:`EDOptions`;
-  * which NLCE-summation kernel to invoke after ED finishes.
+  * which NLCE-summation kernel sums the clusters after ED (in-process).
 
 Concrete subclasses live in ``qed_nlce.pipelines`` and register
 themselves with :func:`register_pipeline`.
@@ -67,19 +67,16 @@ class Pipeline(ABC):
     # -- Summation hook --------------------------------------------------
 
     @abstractmethod
-    def summation_command(
+    def summarize(
         self,
         args: argparse.Namespace,
         cluster_info_dir: str,
         ed_dir: str,
-        nlc_dir: str,
         order_cutoff: int,
-    ) -> Optional[list[str]]:
-        """Return the argv for the post-ED NLCE summation step.
-
-        Returning ``None`` skips the summation step (some pipelines
-        defer summation to a separate driver).
-        """
+    ) -> dict:
+        """Sum one parameter point in-process and return its arrays for ``nlce.h5``: a nested dict
+        ``{"T": ..., "orders": ..., <prop>: {"partial": ..., "value": ..., ...}}`` (layout:
+        :mod:`qed_nlce.results`)."""
 
     # -- Optional hooks --------------------------------------------------
 

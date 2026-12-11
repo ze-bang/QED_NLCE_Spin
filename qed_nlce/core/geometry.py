@@ -21,6 +21,7 @@ themselves with :func:`register_geometry`. Importing
 from __future__ import annotations
 
 import argparse
+import logging
 from abc import ABC, abstractmethod
 from typing import ClassVar, Optional
 
@@ -183,3 +184,20 @@ def get_geometry(name: str) -> Geometry:
 def list_geometries() -> list[str]:
     """Return the sorted names of all registered geometries."""
     return sorted(_REGISTRY)
+
+
+def run_logged(cmd: list, what: str) -> bool:
+    """Run a helper script (e.g. a cluster generator) and copy its output into the run's log (nlce.log);
+    False, with the output's tail logged as an error, when it fails."""
+    import subprocess
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    lines = (r.stdout or "").splitlines() + (r.stderr or "").splitlines()
+    if r.returncode != 0:
+        for line in lines[-40:]:
+            logging.error("%s: %s", what, line.rstrip())
+        logging.error("%s failed (exit %s)", what, r.returncode)
+        return False
+    for line in lines:
+        if line.strip():
+            logging.info("%s: %s", what, line.rstrip())
+    return True

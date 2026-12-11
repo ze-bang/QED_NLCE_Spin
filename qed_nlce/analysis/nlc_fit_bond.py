@@ -9,6 +9,7 @@ to experimental specific heat data using various optimization methods.
 import os
 import sys
 import subprocess
+from qed_nlce.analysis._nlce_out import read_curve
 import argparse
 import logging
 import tempfile
@@ -153,21 +154,7 @@ def _run_single_nlce(args):
     run_work_dir = os.path.join(work_dir, f'run_{run_idx}')
     os.makedirs(run_work_dir, exist_ok=True)
     
-    # If we're not skipping ham_prep, remove old ED results and Hamiltonian directory to force recomputation
-    if not fixed_params.get("skip_ham_prep", False):
-        ed_dir = os.path.join(run_work_dir, f'ed_results_order_{fixed_params["max_order"]}')
-        if os.path.exists(ed_dir):
-            import shutil
-            shutil.rmtree(ed_dir)
-        
-        # Also remove old Hamiltonian directory which contains sym_blocks and sym_basis
-        ham_dir = os.path.join(run_work_dir, f'hamiltonians_order_{fixed_params["max_order"]}')
-        if os.path.exists(ham_dir):
-            import shutil
-            shutil.rmtree(ham_dir)
-    
-    # Update command with run-specific base directory and shared cluster directory
-    cluster_dir = os.path.join(work_dir, f'clusters_order_{fixed_params["max_order"]}')
+    # Each run_<i> folder holds one nlce.h5 that collects every point this run index evaluates.
     cmd_updated = cmd + ['--base_dir', run_work_dir]
     
     try:
@@ -182,15 +169,11 @@ def _run_single_nlce(args):
         env['NLC_DISORDER_MODE'] = 'prefix'
         subprocess.run(cmd_updated, check=True, capture_output=True, env=env)
         
-        nlc_dir = os.path.join(run_work_dir, f'nlc_results_order_{fixed_params["max_order"]}')
-        spec_heat_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
-        
-        if not os.path.exists(spec_heat_file):
-            logging.error(f"Specific heat file not found for run {run_idx+1}: {spec_heat_file}")
+        try:
+            return read_curve(run_work_dir, cmd_updated, "specific_heat")
+        except (OSError, KeyError) as e:
+            logging.error(f"No result in {run_work_dir}/nlce.h5 for run {run_idx+1}: {e}")
             return None, None
-        
-        calc_data = np.loadtxt(spec_heat_file)
-        return calc_data[:, 0], calc_data[:, 1]
         
     except subprocess.CalledProcessError as e:
         logging.error(f"Error running NLCE (run {run_idx+1}): {e}")
@@ -284,34 +267,13 @@ def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=
                 '--method=mTPQ'
             ]
 
-        # No --skip_cluster_gen: the workflow generates the cluster set the Hamiltonian needs
-        # (sublattice colours for a field or Jpmpm != 0, merged by its exact symmetries) and
-        # reuses it through its generation marker while that requirement is unchanged. A set
-        # pre-generated here without colours is wrong in a field and whenever Jxx != Jyy.
+        # The workflow enumerates the cluster set the Hamiltonian needs (sublattice colours for a
+        # field or Jpmpm != 0, merged by its exact symmetries) once per signature and stores it in
+        # nlce.h5; a set pre-generated here without colours would be wrong in a field.
+        # Every call is one qed-nlce run (one point) into the work folder's nlce.h5: no intermediate
+        # files persist, so there is nothing to remove or reuse between calls (the eigenvalue cache and
+        # the cluster list stored in nlce.h5 are reused automatically).
 
-        # If we're not skipping ham_prep, we need to ensure old eigenvalue files and symmetry blocks are removed
-        # so that ED will recompute them with the new Hamiltonian parameters
-        if not fixed_params.get("skip_ham_prep", False):
-            # Remove old ED results to force recomputation
-            ed_dir = os.path.join(work_dir, f'ed_results_order_{fixed_params["max_order"]}')
-            if os.path.exists(ed_dir):
-                logging.info(f"Removing old ED results directory to ensure eigenvalues are recomputed: {ed_dir}")
-                import shutil
-                shutil.rmtree(ed_dir)
-            
-            # Also remove old Hamiltonian directory which contains sym_blocks and sym_basis
-            # These need to be regenerated when Hamiltonian parameters change
-            ham_dir = os.path.join(work_dir, f'hamiltonians_order_{fixed_params["max_order"]}')
-            if os.path.exists(ham_dir):
-                logging.info(f"Removing old Hamiltonian directory (including sym_blocks) to ensure symmetry blocks are regenerated: {ham_dir}")
-                shutil.rmtree(ham_dir)
-        else:
-            cmd.append('--skip_ham_prep')        
-            if fixed_params.get("measure_spin", False):
-                cmd.append('--measure_spin')
-            if random_transverse_field > 0:
-                cmd.extend(['--random_field_width', f'{random_transverse_field:.12f}'])
-            
         if n_runs > 1:
             num_workers = fixed_params.get("num_workers", os.cpu_count())
             logging.info(f"Running {n_runs} NLCE instances in parallel with {num_workers} workers (symmetry field_dir: {sym_field_dir})")
@@ -329,14 +291,13 @@ def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=
                 env['NLC_DISORDER_SEED'] = str(base_seed)
                 env['NLC_DISORDER_MODE'] = 'prefix'
                 subprocess.run(cmd, check=True, capture_output=True, env=env)
-                nlc_dir = os.path.join(work_dir, f'nlc_results_order_{fixed_params["max_order"]}')
-                spec_heat_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
-                if not os.path.exists(spec_heat_file):
-                    logging.error(f"Specific heat file not found: {spec_heat_file}")
+                try:
+                    calc_T, calc_C = read_curve(work_dir, cmd, "specific_heat")
+                except (OSError, KeyError) as e:
+                    logging.error(f"No result in {work_dir}/nlce.h5: {e}")
                     continue
-                calc_data = np.loadtxt(spec_heat_file)
-                calc_temp_list = [calc_data[:, 0]]
-                calc_spec_heat_list = [calc_data[:, 1]]
+                calc_temp_list = [calc_T]
+                calc_spec_heat_list = [calc_C]
             except subprocess.CalledProcessError as e:
                 logging.error(f"Error running NLCE: {e}")
                 logging.error(f"Stdout: {e.stdout.decode('utf-8')}")
@@ -1342,8 +1303,8 @@ def main():
     parser.add_argument('--temp_bins', type=int, default=1000, help='Number of temperature bins')
 
 
-    parser.add_argument('--skip_cluster_gen', action='store_true', help='Skip cluster generation step')
-    parser.add_argument('--skip_ham_prep', action='store_true', help='Skip Hamiltonian preparation step')
+    parser.add_argument('--skip_cluster_gen', action='store_true', help='Retired: no effect')
+    parser.add_argument('--skip_ham_prep', action='store_true', help='Retired: no effect')
     
     # Optimization parameters
     parser.add_argument('--method', type=str, default='auto', 
@@ -1402,76 +1363,11 @@ def main():
         work_dir = args.work_dir
         os.makedirs(work_dir, exist_ok=True)
 
-    # Generate clusters once before optimization starts to avoid redundant generation
-    if not args.skip_cluster_gen:
-        # Check if we need multiple runs (for random transverse field fitting)
-        n_runs = args.random_field_n_runs if args.fit_random_transverse_field else 1
-        
-        if n_runs > 1:
+    # Clusters are not pre-generated: each qed-nlce call enumerates the set its Hamiltonian needs once and
+    # stores it in the work folder's nlce.h5, from which later calls restore it.
+    if args.skip_cluster_gen or args.skip_ham_prep:
+        logging.warning("--skip_cluster_gen / --skip_ham_prep are retired and have no effect")
 
-            def generate_clusters_subprocess(run_idx):
-                """Generate clusters for a single run using subprocess"""
-                run_work_dir = os.path.join(work_dir, f'run_{run_idx}')
-                os.makedirs(run_work_dir, exist_ok=True)
-                
-                script_dir = os.path.dirname(os.path.abspath(__file__))
-                cluster_gen_script = os.path.join(script_dir, '..', 'prep', 'generate_pyrochlore_clusters.py')
-                cluster_gen_cmd = [
-                    'python3',
-                    cluster_gen_script,
-                    '--max_order', str(args.max_order),
-                    '--output_dir', os.path.join(run_work_dir, f'clusters_order_{args.max_order}')
-                ]
-                
-                try:
-                    result = subprocess.run(cluster_gen_cmd, check=True, capture_output=True, text=True)
-                    return run_idx, True, f"Clusters successfully generated in run_{run_idx}"
-                except subprocess.CalledProcessError as e:
-                    return run_idx, False, f"Error in run_{run_idx}: {e.stderr}"
-            
-            logging.info(f"Generating pyrochlore clusters up to order {args.max_order} in {n_runs} directories (parallel)")
-            
-            # Use ThreadPoolExecutor for parallel subprocess execution
-            max_workers = min(args.num_workers, n_runs)
-            logging.info(f"Using {max_workers} parallel workers for cluster generation")
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                # Submit all tasks
-                futures = {executor.submit(generate_clusters_subprocess, i): i for i in range(n_runs)}
-                
-                # Process results as they complete
-                successful = 0
-                failed = 0
-                for future in as_completed(futures):
-                    run_idx, success, message = future.result()
-                    if success:
-                        successful += 1
-                        logging.info(message)
-                    else:
-                        failed += 1
-                        logging.error(message)
-                
-                logging.info(f"Cluster generation completed: {successful} successful, {failed} failed")
-                
-                if failed > 0:
-                    logging.warning("Some cluster generations failed, but continuing with optimization")
-        else:
-            # Single run - generate clusters in main work directory
-            logging.info(f"Generating pyrochlore clusters up to order {args.max_order}")
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            cluster_gen_script = os.path.join(script_dir, '..', 'prep', 'generate_pyrochlore_clusters.py')
-            cluster_gen_cmd = [
-                'python3',
-                cluster_gen_script,
-                '--max_order', str(args.max_order),
-                '--output_dir', os.path.join(work_dir, f'clusters_order_{args.max_order}'),
-            ]
-            try:
-                subprocess.run(cluster_gen_cmd, check=True)
-                logging.info(f"Clusters successfully generated in {work_dir}")
-            except subprocess.CalledProcessError as e:
-                logging.error(f"Error generating clusters: {e}")
-                logging.error("Continuing without pre-generating clusters")
-    
     # Define fixed parameters for NLCE
     fixed_params = {
         "max_order": args.max_order,

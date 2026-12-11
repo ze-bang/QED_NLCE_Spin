@@ -81,15 +81,15 @@ e.g. the strain splitting of non-Kramers doublets (Benton, PRL 121, 037203 (2018
 Each cluster's E, C, S, F and observables are averaged over its realizations (one exact solve each,
 no spatial symmetry left) before the subtraction, and stored as P(T) curves with their standard
 errors (`/eigendata` attribute `method = DISORDER_AVG`). The summation propagates them exactly
-(every partial sum is a fixed linear combination of the cluster averages): `nlc_<prop>.txt` gets
-a `Std_Error` column and `nlc_partial_sums_<prop>_stderr.txt` the error of every order. Cost:
+(every partial sum is a fixed linear combination of the cluster averages): in `nlce.h5` each
+property gets `stderr` (of the resummed curve) and `partial_stderr` (of every order). Cost:
 `samples` dense solves of dimension `2^N` per cluster; order 4 (13 sites) is the practical limit.
 Measured on 16 cores (AMD EPYC Turin, T2 with AOCL), per realization of one 13-site cluster: ~1 min
 with `fixed` phase and no observables, ~1.5 min with seven observables, 5-7 min with `random`
 phase (complex matrices). Clusters of up to 10 sites take about a second or less. Because every
 cluster draws its own realizations, the subtraction adds up the sampling noise of all of them:
-check `nlc_partial_sums_<prop>_stderr.txt` and the "noise-dominated" warnings in `summation.log`
-before reading an order's increment.
+check `partial_stderr` and the "noise-dominated" warnings in `nlce.log` before reading an order's
+increment.
 
 ```bash
 qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 3 --Jzz 1.0 --Jxx 0 --Jyy 0 \
@@ -124,10 +124,12 @@ expansion is on the infinite lattice). Without `--geometry`, `--model` names thi
 Clusters are enumerated on the infinite lattice, one per translation class; two clusters are merged when a
 relabelling of sites maps one Hamiltonian onto the other term by term (a nauty certificate), so no symmetry is
 assumed. Each cluster is diagonalized completely with QED_Spin (`qed.spectrum`, with the symmetries it finds).
-Output in `--base_dir`: `nlce_spin_model.json` (model name, the file's SHA-256 and model hash, the spin_model and
-QED_NLCE_Spin commits, the cluster table with lattice constants and subcluster counts, the partial sums, Euler and Wynn
-estimates) and `nlc_partial_sums_<prop>.txt` (T, then the per-site sum at each order) for `energy`,
-`specific_heat`, `entropy`, `free_energy`. Temperatures and energies are in the file's energy unit, k_B = 1; the
+Output in `--base_dir`: `nlce.h5` and `nlce.log` (section 5). The run is one point: `T`, `orders`, and for
+`energy`, `specific_heat`, `entropy`, `free_energy` the per-site partial sums (`partial`, one row per order) and the
+Euler and Wynn estimates; its attribute `run_info` (JSON) holds the model name, the file's SHA-256 and model hash,
+the spin_model and QED_NLCE_Spin commits and the resummation settings. The cluster table (lattice constants,
+subcluster counts, solver per cluster) is the cluster set's file `clusters.json`. The Python function
+`qed_nlce.spinmodel.run.run(doc, expansion, max_order, T)` still returns all of it as one dictionary. Temperatures and energies are in the file's energy unit, k_B = 1; the
 file's constant (per unit cell) is added to E and F.
 
 ```bash
@@ -244,10 +246,101 @@ fit_config = {
 
 ---
 
-## 5. HDF5 output schema
+## 5. Output: one run, one file
 
-Every cluster writes
-`<base_dir>/ed_results_order_<O>/cluster_<id>_order_<o>/output/ed_results.h5`:
+Every run writes exactly two files to `--base_dir`, however many parameter points it computes:
+
+* `nlce.h5`: the results (layout below), the run arguments, the cluster list once, the QED_NLCE_Spin commit and the
+  QED_Spin build;
+* `nlce.log`: the log (cluster generation, ED, the summation kernels' diagnostics).
+
+No plots and no text tables are written: make them from `nlce.h5`.
+
+### Reading the results
+
+```python
+import qed_nlce
+run = qed_nlce.load("out/pyro_o4")          # the folder or the nlce.h5 path
+p = run.find(Jzz=1.0, h=0.5)                # one point by its model parameters (floats to 1e-12)
+T = p["T"]                                  # temperature grid
+C = p["specific_heat"]["value"]             # resummed curve (method: p["specific_heat"]["attrs"]["method"])
+C_by_order = p["specific_heat"]["partial"]  # [order, T]; p["orders"] labels the rows
+run.table("specific_heat")                  # [point, T] over all points (same grid)
+run.meta["t3_commit"], run.meta["t2"]       # code provenance; p["args"] = every argument of the point
+one = qed_nlce.load_point("out/grid", Jzz=1.0, h=0.5)   # reads only that point
+```
+
+### Layout of `nlce.h5` (format `qed_nlce.nlce/1`)
+
+| Path | Contents |
+| --- | --- |
+| `/` attrs | `format`, `kind` (`geometry`, `spin_model` or `converted`), `geometry`, `pipeline`, `created`, `t3_commit`, `t2` (JSON: QED_Spin version, commit, location) |
+| `/clusters/<k>` | one dataset per cluster set, written once: the generator's files (fields `name`, `text`); attrs `signature` (JSON: what fixes the set), `n_clusters` |
+| `/points/<NNNNNN>` attrs | `key`, `params` (JSON: the geometry's model options), `args` (JSON: every argument), `row` (table row; 0 for a single point), `cluster_set`, `t3_commit`, `n_clusters`, `seconds`, `finished`, `complete` |
+| `/points/<NNNNNN>/T`, `orders` | temperature grid; the orders of the partial sums |
+| `/points/<NNNNNN>/<prop>/partial` | `[order, T]` bare partial sums per site |
+| `/points/<NNNNNN>/<prop>/value` | `[T]` resummed curve (attr `method`; pyrochlore also `trusted_T_min`) |
+| `/points/<NNNNNN>/<prop>/euler`, `wynn` | `[T]` Euler and Wynn estimates (pyrochlore and `--model` runs) |
+| `/points/<NNNNNN>/<prop>/stderr`, `partial_stderr` | standard errors (OFTLM tier, disorder averages) |
+
+`<prop>` is `energy`, `specific_heat`, `entropy`, `free_energy` (pyrochlore and `--model`) and every
+`--observables` entry; the triangular kernel gives `energy`, `specific_heat`, `entropy` (and
+`specific_heat/direct` with `--resummation entropy_derived`).
+
+### Parameter tables: a grid is one run
+
+`--points FILE` runs every row of a whitespace-separated table. The first line that is not blank or a `#` comment
+names the columns, which are model options of the geometry (with or without `--`); every other line is one point.
+Options not in the table keep their command-line value. A multi-valued option takes comma-joined values
+(`field_dir` = `1,1,0`); a flag takes 1/0.
+
+```text
+# grid.txt
+Jzz   Jxx    Jyy    h
+1.0   0.20   0.20   0.0
+1.0   0.20   0.20   0.5
+1.0   0.25   0.25   0.5
+```
+
+```bash
+qed-nlce --geometry pyrochlore --max_order 4 --thermo --temp_min 0.05 --temp_max 50 --temp_bins 100 \
+         --points grid.txt --parallel --num_cores 32 --base_dir runs/grid
+```
+
+Clusters are enumerated once per run for every set of points that needs the same cluster set (the same
+deduplication: for example all points in a [111] field), and stored in `nlce.h5`. Every point reuses them and the
+eigenvalue cache. Each point is one group, written when it finishes.
+
+**Resuming.** A point's `key` hashes every argument that changes its numbers (not the cores, device, cache or output
+folder). A rerun into the same `--base_dir` skips the points whose key is already complete and restores the stored
+cluster list instead of enumerating again, so an interrupted grid resumes by resubmitting the same command. Give each
+concurrent job its own `--base_dir`: one `nlce.h5` has one writer.
+
+**Intermediate files** (cluster files, cluster Hamiltonians, per-cluster ED results `ed_results.h5`) go to a
+temporary folder: `$QED_NLCE_TMPDIR`, else node-local `$SLURM_TMPDIR` or `$TMPDIR`, else the system default (with
+`--mpi`, a hidden folder in `--base_dir` that every rank sees). It is removed when the run ends. When a point fails,
+the run carries on with the others, keeps the folder, names it in `nlce.log` and exits with status 1; resubmitting
+retries only the failed points. `--skip_cluster_gen`, `--skip_ham_prep`, `--skip_ed` and `--skip_nlc` are retired
+(there is no step to skip).
+
+### Old output trees
+
+Runs made before this format (folders `nlc_results_order_<N>/` with text tables, `clusters_order_<N>/`,
+`hamiltonians_order_<N>/`, `ed_results_order_<N>/`; `nlce_spin_model.json` for `--model`) are packed into one file
+with
+
+```bash
+python -m qed_nlce.convert OLD_FOLDER --out old_runs.h5
+```
+
+Every run folder below `OLD_FOLDER` becomes one point with `params = {"source": <folder relative to OLD_FOLDER>,
+"order": N}` (`run.find(source="grid/J1_h0")`) holding the same arrays as above; the cluster list is stored once per
+distinct content. It deletes nothing. A single old table reads with
+`np.loadtxt("nlc_results_order_4/nlc_partial_sums_specific_heat.txt")` (column 0 = T, then one column per order).
+
+### Per-cluster ED results (temporary folder)
+
+Each cluster's ED step writes `output/ed_results.h5` in the temporary folder (and the eigenvalue cache):
 
 | Path | Contents |
 | --- | --- |
@@ -277,10 +370,9 @@ different native subsets:
   `{none, euler, wynn, wynn_multi, brezinski, aitken, pade, entropy_derived}`.
 * `NLC_sum.py` (pyrochlore): `auto` (default: Euler when the resummed sequence has at least
   four orders, otherwise the bare highest order), `direct`, `euler`, `wynn`
-  (`shanks`/`aitken` = one Wynn cycle). It always writes, per property, the bare partial sums
-  of every order (`nlc_partial_sums_<prop>.txt`), the Euler and Wynn curves
-  (`nlc_resummation_comparison.txt`) and the trusted-T window
-  (`nlc_convergence_summary.txt`: last two bare orders AND Euler vs Wynn agree to 1%).
+  (`shanks`/`aitken` = one Wynn cycle). It always stores, per property, the bare partial sums
+  of every order (`partial`), the Euler and Wynn curves (`euler`, `wynn`) and the trusted-T
+  window (attribute `trusted_T_min` of `value`: last two bare orders AND Euler vs Wynn agree to 1%).
   Knobs: `--euler_terms` (Euler over the last N orders, default 3), `--wynn_cycles`
   (default 2, i.e. the last 5 partial sums), `--resum_min_order` (default 1: the single-site
   order 0 is summed but not part of the accelerated sequence).
@@ -336,23 +428,22 @@ jobs without external locking.
 
 ## 8. Putting it on a SLURM cluster
 
-One job per field/parameter point, cluster-level parallelism inside
-the node; all array tasks share one cache dir on the parallel
-filesystem (the atomic-write discipline above makes this safe):
+A parameter grid is one job: one run over a parameter table (section 5), cluster-level parallelism inside the
+node, the eigenvalue cache on the parallel filesystem. Resubmitting the same script after a time-out resumes it.
 
 ```bash
-#SBATCH --array=0-3
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=128G
 
-FIELDS=(0.0 0.5 1.0 2.0)
-H=${FIELDS[$SLURM_ARRAY_TASK_ID]}
-
 qed-nlce \
     --geometry triangular_triangle --pipeline full_ed --max_order 8 \
-    --base_dir   $SCRATCH/fit/h_${H}/ \
+    --points     fields.txt \
+    --base_dir   $SCRATCH/fit/fields/ \
     --cache_dir  $SCRATCH/qed_nlce_cache/triangular_o8/ \
-    --J1 1.0 --h ${H} \
     --thermo --temp_min 0.1 --temp_max 30 --temp_bins 200 \
     --parallel --num_cores 32
 ```
+
+with `fields.txt` holding a column `h` (and `J1`, ...). To spread a long grid over an array, split the table and
+give each task its own `--base_dir` (one writer per `nlce.h5`); all tasks may share one cache dir (the atomic-write
+discipline above makes this safe). Every run leaves two files, so the file count does not grow with the grid.

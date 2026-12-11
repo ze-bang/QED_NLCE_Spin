@@ -226,13 +226,9 @@ def _builtin_partial_sums(tmp_path, tag, argv, order, triangular=False):
     base = tmp_path / tag
     assert nlce_main([*argv, "--pipeline=full_ed", f"--max_order={order}", f"--base_dir={base}", "--no_cache",
                       "--temp_min=0.05", "--temp_max=50", "--temp_bins=30"]) == 0
-    d = base / f"nlc_results_order_{order}"
-    out = {}
-    for p in ("energy", "specific_heat", "entropy"):
-        f = d / (f"nlc_{p}_by_order.txt" if triangular else f"nlc_partial_sums_{p}.txt")
-        a = np.loadtxt(f)
-        out[p] = a[:, 1:].T
-    return a[:, 0], out
+    import qed_nlce
+    pt = qed_nlce.load(base)[0]
+    return pt["T"], {p: pt[p]["partial"] for p in ("energy", "specific_heat", "entropy")}
 
 
 ENERGY_SCALE = {"energy": 0, "free_energy": 0, "entropy": 1, "specific_heat": 2}   # power of T
@@ -275,16 +271,29 @@ def test_same_numbers_as_the_triangular_geometry(tmp_path):
     _assert_same(T, old, res, energy_atol=1e-11)
 
 
-def test_cli_writes_one_json_and_refuses_with_status_2(tmp_path):
+def test_cli_writes_nlce_h5_and_refuses_with_status_2(tmp_path):
     pytest.importorskip("qed")
+    import os
+    import qed_nlce
     from qed_nlce.cli import main as nlce_main
     f = tmp_path / "tri.json"
     f.write_text(json.dumps(triangular_document(J1=1.0, J2=0.3)))
     assert nlce_main(["--model", str(f), "--expansion", "up", "--max_order", "2",
                       f"--base_dir={tmp_path / 'r'}"]) == 2
+    assert not (tmp_path / "r" / "nlce.h5").exists()
     assert nlce_main(["--model", str(f), "--expansion", "site", "--max_order", "3", f"--base_dir={tmp_path / 's'}",
                       "--temp_bins=5"]) == 0
-    res = json.loads((tmp_path / "s" / "nlce_spin_model.json").read_text())
-    assert res["orders"] == [1, 2, 3] and len(res["T"]) == 5
-    assert res["model"]["document_sha256"] and res["t3_commit"]
-    assert (tmp_path / "s" / "nlc_partial_sums_specific_heat.txt").exists()
+    assert sorted(os.listdir(tmp_path / "s")) == ["nlce.h5", "nlce.log"]
+    run = qed_nlce.load(tmp_path / "s")
+    (p,) = run.points
+    info = json.loads(p["attrs"]["run_info"])
+    assert list(p["orders"]) == [1, 2, 3] and len(p["T"]) == 5
+    assert info["model"]["document_sha256"] and info["t3_commit"] and p["t3_commit"]
+    assert p["specific_heat"]["partial"].shape == (3, 5) and p["params"]["expansion"] == "site"
+    clusters = json.loads(run.clusters[p["cluster_set"]]["files"]["clusters.json"])
+    assert clusters and all("n_sites" in c for c in clusters)
+    # the same command again finds its point and computes nothing
+    assert nlce_main(["--model", str(f), "--expansion", "site", "--max_order", "3", f"--base_dir={tmp_path / 's'}",
+                      "--temp_bins=5"]) == 0
+    assert len(qed_nlce.load(tmp_path / "s")) == 1
+    assert "already in" in (tmp_path / "s" / "nlce.log").read_text()

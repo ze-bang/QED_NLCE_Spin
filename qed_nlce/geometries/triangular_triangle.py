@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 from ..core import Geometry, register_geometry
+from ..core.geometry import run_logged
 from ..ed.io import write_operator, write_site_info
 from ..hamiltonians import build_triangular_operator, read_cluster_file
 from . import _paths
@@ -165,12 +166,7 @@ class TriangularTriangle(Geometry):
         else:
             cmd.append("--no_visualize")
         logging.info("Running: %s", " ".join(cmd))
-        try:
-            subprocess.run(cmd, check=True)
-            return True
-        except subprocess.CalledProcessError as e:
-            logging.error("Triangle-based cluster generation failed: %s", e)
-            return False
+        return run_logged(cmd, "triangle cluster generation")
 
     def prepare_hamiltonian(
         self, args, cluster_id, order, cluster_file_path, ham_subdir,

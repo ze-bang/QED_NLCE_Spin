@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 from ..core import Geometry, register_geometry
+from ..core.geometry import run_logged
 from ..ed.disorder import (RTF_DISTS, RTF_PHASES, cluster_rtf_spec, make_rtf_spec,
                            write_disorder_spec)
 from ..ed.io import write_operator, write_site_info
@@ -247,12 +248,7 @@ class Pyrochlore(Geometry):
         logging.info("Cluster deduplication: %s%s", mode,
                      f" modulo {len(perms)} sublattice permutation(s)" if mode == "colored" else "")
         logging.info("Running: %s", " ".join(cmd))
-        try:
-            subprocess.run(cmd, check=True)
-            return True
-        except subprocess.CalledProcessError as e:
-            logging.error("Pyrochlore cluster generation failed: %s", e)
-            return False
+        return run_logged(cmd, "pyrochlore cluster generation")
 
     # ------------------------------------------------------- ham prep
 

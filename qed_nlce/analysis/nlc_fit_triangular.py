@@ -22,6 +22,7 @@ import matplotlib.pyplot as plt
 import os
 import sys
 import subprocess
+from qed_nlce.analysis._nlce_out import read_curve
 import logging
 import json
 import tempfile
@@ -371,9 +372,6 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
         cmd.extend(['--J2', f'{J2:.12f}'])
         cmd.extend(['--Jz_ratio', f'{Jz_ratio:.12f}'])
     
-    if fixed_params.get("skip_cluster_gen", True):
-        cmd.append('--skip_cluster_gen')
-    
     # SI units for comparison with experimental data (J/(mol·K))
     if fixed_params.get("SI_units", True):
         cmd.append('--SI_units')
@@ -404,51 +402,21 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
     if fixed_params.get("streaming_symmetry", False):
         cmd.append('--streaming-symmetry')
     
-    if not fixed_params.get("skip_ham_prep", False):
-        # Clean up old results
-        ed_dir = os.path.join(work_dir, f'ed_results_order_{fixed_params["max_order"]}')
-        if os.path.exists(ed_dir):
-            shutil.rmtree(ed_dir)
-        ham_dir = os.path.join(work_dir, f'hamiltonians_order_{fixed_params["max_order"]}')
-        if os.path.exists(ham_dir):
-            if fixed_params.get("streaming_symmetry", False):
-                # Preserve basis_cache/ subdirectories inside each cluster's ham dir.
-                # The basis was pre-seeded with all-nonzero couplings before the
-                # optimizer loop, so it is valid for any coupling combination.
-                for entry in os.listdir(ham_dir):
-                    entry_path = os.path.join(ham_dir, entry)
-                    if os.path.isdir(entry_path):
-                        for sub in os.listdir(entry_path):
-                            sub_path = os.path.join(entry_path, sub)
-                            if sub == 'basis_cache':
-                                continue  # keep cached orbit basis
-                            if os.path.isdir(sub_path):
-                                shutil.rmtree(sub_path)
-                            else:
-                                os.remove(sub_path)
-                    else:
-                        os.remove(entry_path)
-            else:
-                shutil.rmtree(ham_dir)
-    else:
-        cmd.append('--skip_ham_prep')
-    
-    nlc_dir = os.path.join(work_dir, f'nlc_results_order_{fixed_params["max_order"]}')
-    spec_heat_file = os.path.join(nlc_dir, 'nlc_specific_heat.txt')
-    # A file left by an EARLIER run must never pass for this one's result.
-    if os.path.exists(spec_heat_file):
-        os.remove(spec_heat_file)
+    # One point per call into work_dir/nlce.h5 (which collects every point the fit evaluates and stores
+    # the cluster list once); no intermediate files persist between calls.
     try:
         subprocess.run(cmd, check=True, capture_output=True)
     except subprocess.CalledProcessError as e:
         tail = "\n".join((e.stderr or b"").decode("utf-8", "replace").splitlines()[-40:])
         logging.error("NLCE subprocess failed (rc %s): %s", e.returncode, tail)
         raise NLCERunError(f"NLCE subprocess failed (rc {e.returncode}); stderr tail:\n{tail}") from e
-    if not os.path.exists(spec_heat_file):
-        raise NLCERunError(f"NLCE finished but wrote no specific-heat file: {spec_heat_file}")
-    calc_data = np.loadtxt(spec_heat_file)
+    try:
+        calc_T, calc_C = read_curve(work_dir, cmd, "specific_heat")
+    except (OSError, KeyError) as e:
+        raise NLCERunError(f"NLCE finished but {work_dir}/nlce.h5 holds no point for this call: {e}") from e
+    calc_data = np.column_stack([calc_T, calc_C])
     if calc_data.ndim != 2 or calc_data.shape[0] < 2 or not np.all(np.isfinite(calc_data[:, :2])):
-        raise NLCERunError(f"NLCE specific-heat file is malformed or non-finite: {spec_heat_file}")
+        raise NLCERunError(f"NLCE specific heat is malformed or non-finite ({work_dir}/nlce.h5)")
     return calc_data[:, 0], calc_data[:, 1]
 
 
@@ -471,26 +439,10 @@ def interpolate_calc_data(calc_temp, calc_spec_heat, exp_temp):
 
 
 def _ensure_field_work_dir(work_dir, field_idx, max_order):
-    """Create per-field work directory with symlinked shared cluster directory.
-    
-    Each field value needs its own work directory to avoid conflicts in
-    Hamiltonian/ED/NLC result files when running in parallel.
-    The cluster directory is shared (read-only) via symlink.
-    """
+    """Per-field work directory: each field value writes its own nlce.h5, so parallel fields never write
+    the same file."""
     field_dir_path = os.path.join(work_dir, f'field_{field_idx}')
     os.makedirs(field_dir_path, exist_ok=True)
-    
-    # Symlink shared cluster directory so nlce_triangular.py finds it
-    src_cluster = os.path.abspath(
-        os.path.join(work_dir, f'clusters_order_{max_order}'))
-    dst_cluster = os.path.join(field_dir_path, f'clusters_order_{max_order}')
-    
-    if os.path.exists(src_cluster) and not os.path.lexists(dst_cluster):
-        try:
-            os.symlink(src_cluster, dst_cluster)
-        except OSError:
-            shutil.copytree(src_cluster, dst_cluster)
-    
     return field_dir_path
 
 
@@ -986,8 +938,8 @@ def main():
                        help='Spin model type')
     
     # Skip flags
-    parser.add_argument('--skip_cluster_gen', action='store_true')
-    parser.add_argument('--skip_ham_prep', action='store_true')
+    parser.add_argument('--skip_cluster_gen', action='store_true', help='Retired: no effect')
+    parser.add_argument('--skip_ham_prep', action='store_true', help='Retired: no effect')
     
     # Anisotropic g-tensor for Zeeman coupling
     parser.add_argument('--g_ab', type=float, default=2.0,
@@ -1201,26 +1153,11 @@ def main():
         "resummation": args.resummation,
     }
     
-    # Generate clusters first if needed
-    if not args.skip_cluster_gen:
-        logging.info("Generating triangle-based NLCE clusters...")
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        cluster_gen_script = os.path.join(script_dir, '..', 'prep', 'generate_triangle_nlce_clusters.py')
-        cluster_gen_cmd = [
-            sys.executable,
-            cluster_gen_script,
-            '--max_order', str(args.max_order),
-            '--output_dir', os.path.join(args.work_dir, f'clusters_order_{args.max_order}'),
-            '--no_visualize',
-        ]
-        if args.model in ('kitaev', 'anisotropic'):
-            # Direction-dependent couplings need bond-colored cluster
-            # dedup: topologically isomorphic embeddings (straight vs
-            # bent chains, ...) are NOT isospectral for these models.
-            cluster_gen_cmd.append('--bond_colored')
-        subprocess.run(cluster_gen_cmd, check=True)
-        fixed_params["skip_cluster_gen"] = True
-    
+    # Clusters are not pre-generated: each qed-nlce call enumerates the set its model needs (bond-coloured
+    # for kitaev/anisotropic) once and stores it in its nlce.h5, from which later calls restore it.
+    if args.skip_cluster_gen or args.skip_ham_prep:
+        logging.warning("--skip_cluster_gen / --skip_ham_prep are retired and have no effect")
+
     # Set up parameter bounds based on model type
     if args.model == 'anisotropic':
         fit_exchange = not args.fix_exchange
@@ -1329,70 +1266,10 @@ def main():
     # BEFORE the optimizer loop.  The cached basis is then valid for any
     # coupling combination the optimizer explores.
     if args.streaming_symmetry:
-        logging.info("="*80)
-        logging.info("Basis seeding pass: precomputing orbit basis with all couplings nonzero")
-        logging.info("="*80)
-        
-        # Choose small nonzero seed values for ALL coupling parameters.
-        # Exact values don't matter — only the operator structure (which bond
-        # types are present) affects the automorphism group.
-        _SEED = 0.12345  # arbitrary nonzero value
-        
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        nlce_script = os.path.join(script_dir, '..', 'run', 'nlce_triangular.py')
-        
-        def _seed_basis_in_work_dir(seed_work_dir):
-            """Run ham-prep + basis-precompute in a single work directory."""
-            seed_cmd = [
-                sys.executable, nlce_script,
-                '--max_order', str(args.max_order),
-                '--h', '0.0',
-                '--ed_executable', str(args.ed_executable),
-                '--field_dir', '0', '0', '1',
-                '--temp_min', '1.0', '--temp_max', '2.0', '--temp_bins', '2',
-                '--model', args.model,
-                '--method', fixed_params.get("ed_method", "FULL"),
-                '--base_dir', seed_work_dir,
-                '--g_ab', f'{args.g_ab:.12f}',
-                '--g_c', f'{args.g_c:.12f}',
-                '--streaming-symmetry',
-                '--skip_cluster_gen',
-                '--skip_ed',     # don't run ED
-                '--skip_nlc',    # don't run NLC summation
-            ]
-            # Add model-specific seed couplings (ALL nonzero)
-            if args.model == 'anisotropic':
-                seed_cmd.extend(['--Jzz', f'{_SEED}', '--Jpm', f'{_SEED}',
-                                 '--Jpmpm', f'{_SEED}', '--Jzpm', f'{_SEED}'])
-            elif args.model == 'kitaev':
-                seed_cmd.extend(['--J1', f'{_SEED}', '--J2', f'{_SEED}',
-                                 '--Gamma', f'{_SEED}', '--Gamma_prime', f'{_SEED}'])
-            else:
-                seed_cmd.extend(['--J1', f'{_SEED}', '--J2', f'{_SEED}',
-                                 '--Jz_ratio', f'{_SEED}'])
-            
-            try:
-                subprocess.run(seed_cmd, check=True, capture_output=True)
-                logging.info(f"Basis seeded in {seed_work_dir}")
-            except subprocess.CalledProcessError as e:
-                logging.error(f"Basis seeding failed in {seed_work_dir}: "
-                              f"{e.stderr.decode('utf-8')}")
-                raise
-        
-        # Seed basis in the directories that the optimizer will use
-        if args.parallel_fields and len(exp_datasets) > 1:
-            # Each field gets its own work dir; seed basis in each
-            for i in range(len(exp_datasets)):
-                field_work = _ensure_field_work_dir(
-                    args.work_dir, i, args.max_order)
-                _seed_basis_in_work_dir(field_work)
-        else:
-            _seed_basis_in_work_dir(args.work_dir)
-        
-        logging.info("Basis seeding complete — cached orbit basis will be reused "
-                     "across all fitting iterations")
-        logging.info("="*80)
-    
+        # The orbit basis lives with the cluster Hamiltonians, which a run keeps only in its temporary
+        # folder: every call recomputes it from its own couplings (no seeding pass, no stale basis).
+        logging.warning("--streaming_symmetry: the orbit basis is recomputed in every NLCE call")
+
     # Run optimization
     logging.info("Starting optimization...")
     

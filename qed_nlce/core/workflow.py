@@ -1,41 +1,40 @@
 """High-level NLCE workflow orchestrator.
 
-:class:`NLCEWorkflow` composes one :class:`Geometry` with one
-:class:`Pipeline` and runs the canonical four-step pipeline:
+:class:`NLCEWorkflow` composes one :class:`Geometry` with one :class:`Pipeline` and runs every parameter point of a
+run (one point, or the rows of a ``--points`` table) through the four steps:
 
-  1. **Cluster generation** -- delegated to ``Geometry.generate_clusters``.
-  2. **Hamiltonian preparation** -- delegated to
-     ``Geometry.prepare_hamiltonian`` (one call per cluster).
-  3. **Exact diagonalization** -- per cluster, the workflow asks
-     ``Pipeline.make_ed_options(args, num_sites)`` for the per-cluster
-     options and runs ED in-process via
-     :func:`qed_nlce.core.run_ed_in_process`, which calls the
-     ``qed`` Python package directly. There is no longer any ``./ED``
-     subprocess path.
-  4. **NLCE summation** -- delegated to ``Pipeline.summation_command``
-     (which still shells out to the pure-Python summation kernels in
-     :mod:`qed_nlce.run`).
+  1. **Cluster generation** -- ``Geometry.generate_clusters``, once per run and cluster set: points whose
+     Hamiltonians need the same clusters (same generation signature) share them. A rerun into the same output
+     restores the stored cluster list from ``nlce.h5`` instead of enumerating again.
+  2. **Hamiltonian preparation** -- ``Geometry.prepare_hamiltonian`` (one call per cluster and point).
+  3. **Exact diagonalization** -- per cluster, ``Pipeline.make_ed_options(args, num_sites)`` and
+     :func:`qed_nlce.core.run_ed_in_process` (the ``qed`` package, in-process; the eigenvalue cache makes repeated
+     Hamiltonians free).
+  4. **NLCE summation** -- ``Pipeline.summarize`` (the kernels in :mod:`qed_nlce.run`, in-process).
 
-The orchestrator also handles:
-  * the ``--streaming-symmetry`` orbit basis precompute step (delegated
-    to ``Geometry.precompute_basis``),
-  * directory layout (``clusters_*``, ``hamiltonians_*``, ``ed_results_*``,
-    ``nlc_results_*``),
-  * per-cluster thermo plotting (when ``--thermo`` is on).
-
-Skipping any step is supported via ``--skip_cluster_gen``, ``--skip_ham_prep``,
-``--skip_ed``, ``--skip_nlc``.
+Output (:mod:`qed_nlce.results`): the run's folder (``--base_dir``) receives exactly ``nlce.h5`` (one group per
+point, the cluster list once) and ``nlce.log``. Every intermediate file goes to a temporary folder
+(``$QED_NLCE_TMPDIR``, else node-local ``$SLURM_TMPDIR`` or ``$TMPDIR``, else the system default; a hidden folder in
+the output folder for ``--mpi``, where every rank must see it). It is removed when the run ends, and kept, and
+named in ``nlce.log``, when a point fails. Points already complete in ``nlce.h5`` are skipped, so an interrupted
+grid resumes when resubmitted.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import logging
 import multiprocessing
 import os
-import subprocess
-import sys
-from dataclasses import dataclass
+import shutil
+import signal
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .dense_ed import assert_qed_available, can_run_in_process, run_ed_in_process
@@ -48,11 +47,42 @@ from .io import (
     get_cluster_files,
     setup_logging,
 )
-from .mpi_dispatch import mpi_available, scatter_ed_jobs, is_rank_zero, barrier
+from .mpi_dispatch import mpi_available, scatter_ed_jobs, is_rank_zero, barrier, bcast
 from .pipeline import Pipeline
+from ..results import (H5_NAME, LOG_NAME, ResultsFile, cluster_dir_files, jsonable, point_key,
+                       t3_commit, write_cluster_dir)
 
 
-__all__ = ["NLCEWorkflow"]
+__all__ = ["NLCEWorkflow", "Point", "PointFailed", "model_params"]
+
+
+class PointFailed(RuntimeError):
+    """A parameter point could not be computed; its temporary folder is kept and named in nlce.log."""
+
+
+@dataclass
+class Point:
+    """One parameter point of a run: its table row (0 for a single point), model parameters and arguments."""
+    row: int
+    params: dict
+    args: argparse.Namespace = field(repr=False)
+
+
+def model_params(geometry: Geometry, args: argparse.Namespace) -> dict:
+    """The geometry's model options (every option its ``add_arguments`` defines) and their values in ``args``."""
+    p = argparse.ArgumentParser(add_help=False)
+    before = {a.dest for a in p._actions}
+    geometry.add_arguments(p)
+    dests = [a.dest for a in p._actions if a.dest not in before]
+    return {d: getattr(args, d) for d in dests if hasattr(args, d)}
+
+
+def _tmp_parent() -> Optional[str]:
+    for var in ("QED_NLCE_TMPDIR", "SLURM_TMPDIR", "TMPDIR"):
+        d = os.environ.get(var)
+        if d and os.path.isdir(d):
+            return d
+    return None
 
 
 def _basis_worker(payload: tuple) -> bool:
@@ -126,13 +156,14 @@ def _ed_worker(payload: _EDPayload) -> tuple[str, bool, Optional[str]]:
 
 
 class NLCEWorkflow:
-    """One ``Geometry`` × one ``Pipeline``  =  one NLCE run."""
+    """One ``Geometry`` × one ``Pipeline`` over one or more parameter points = one NLCE run."""
 
     def __init__(
         self,
         geometry: Geometry,
         pipeline: Pipeline,
         args: argparse.Namespace,
+        points: Optional[list] = None,
     ):
         # Fail fast: both ED tiers (exact qed.spectrum + OFTLM) need
         # the qed C++ package. Check before any cluster work starts, not
@@ -141,30 +172,13 @@ class NLCEWorkflow:
 
         self.geometry = geometry
         self.pipeline = pipeline
+        self.base_args = args
         self.args = args
+        self.points: list[Point] = list(points) if points else [Point(0, model_params(geometry, args), args)]
 
-        # Directory layout (geometry can override the prefixes).
-        self.base_dir = os.path.abspath(args.base_dir)
-        os.makedirs(self.base_dir, exist_ok=True)
-
-        order = args.max_order
-        self.cluster_dir = os.path.join(
-            self.base_dir, f"{geometry.cluster_dir_prefix}{order}",
-        )
-        self.ham_dir = os.path.join(
-            self.base_dir, f"{geometry.hamiltonian_dir_prefix}{order}",
-        )
-        self.ed_dir = os.path.join(
-            self.base_dir, f"{geometry.ed_dir_prefix}{order}",
-        )
-        self.nlc_dir = os.path.join(
-            self.base_dir, f"{geometry.nlc_dir_prefix}{order}",
-        )
-        for d in (self.cluster_dir, self.ham_dir, self.ed_dir, self.nlc_dir):
-            if not (os.path.islink(d) or os.path.isdir(d)):
-                os.makedirs(d, exist_ok=True)
-
-        self.cluster_info_dir = geometry.cluster_info_path(self.base_dir, order)
+        self.out_dir = os.path.abspath(args.base_dir)
+        self.h5_path = os.path.join(self.out_dir, H5_NAME)
+        self.log_path = os.path.join(self.out_dir, LOG_NAME)
 
         # On-disk caches (eigenvalue + subcluster). Disabled when the
         # user passes --no_cache; otherwise default to either the
@@ -177,64 +191,152 @@ class NLCEWorkflow:
         if cache_enabled:
             logging.getLogger().debug("Using NLCE cache dir: %s", cache_dir)
 
+        self.results: Optional[ResultsFile] = None
+        self.tmp_root: Optional[str] = None
+        self.n_cluster_generations = 0        # cluster sets this run enumerated (tests assert on it)
+        self.computed: list[str] = []         # point groups this run wrote
+        self.failed: list[tuple] = []         # (row, params, kept folder, reason)
+        self._sets: dict[str, tuple] = {}     # signature JSON -> (set name, cluster_dir, cluster_info_dir)
+        self.cluster_dir = self.cluster_info_dir = self.ham_dir = self.ed_dir = None
+
     # ------------------------------------------------------------------ run
 
-    def run(self) -> None:
-        """Run all four steps of the NLCE pipeline (skipping per CLI flags)."""
+    def run(self) -> int:
+        """Compute every point not yet in ``nlce.h5``. Returns 0, or 1 when a point failed."""
         use_mpi = bool(getattr(self.args, "mpi", False)) and mpi_available()
         rank0 = is_rank_zero()
 
+        todo, tmp_root = None, None
         if rank0:
-            log_file = os.path.join(self.base_dir, "nlce_workflow.log")
-            setup_logging(log_file)
+            os.makedirs(self.out_dir, exist_ok=True)
+            setup_logging(self.log_path)
             self._banner_top()
-
-        # Steps 1, 2, 2.5 run on rank 0 only; other ranks wait at barrier
-        if rank0:
-            if not self.args.skip_cluster_gen:
-                self._step1_clusters()
+            self.results = ResultsFile(
+                self.h5_path, "geometry",
+                {"geometry": self.geometry.name, "pipeline": self.pipeline.name}, log=logging.info)
+            done = self.results.finished()
+            todo, seen = [], set()
+            for k, pt in enumerate(self.points):
+                key = point_key(vars(pt.args))
+                if key in done or key in seen:
+                    logging.info("Point %d of %d (row %d) is already in %s (/points/%s): skipped.",
+                                 k + 1, len(self.points), pt.row, H5_NAME, done.get(key, "this run"))
+                    continue
+                seen.add(key)
+                todo.append((k, key))
+            if todo:
+                if use_mpi:     # every rank must see the folder: a hidden one in the output folder
+                    tmp_root = tempfile.mkdtemp(prefix=".nlce_tmp-", dir=self.out_dir)
+                else:
+                    tmp_root = tempfile.mkdtemp(prefix="qed_nlce-", dir=_tmp_parent())
+                logging.info("%d of %d points to compute; intermediate files in %s",
+                             len(todo), len(self.points), tmp_root)
             else:
-                logging.info("Skipping cluster generation step.")
-
+                logging.info("Every point is already in %s; nothing to compute.", self.h5_path)
         if use_mpi:
-            barrier()
+            todo, tmp_root = bcast((todo, tmp_root))
+        self.tmp_root = tmp_root
 
-        clusters = self._discover_clusters()
-
-        if rank0:
-            if not self.args.skip_ham_prep:
-                self._step2_hamiltonians(clusters)
-            else:
-                logging.info("Skipping Hamiltonian preparation step.")
-
-            if self.pipeline.needs_basis_precompute(self.args) and not getattr(
-                self.args, "skip_basis_precompute", False
-            ):
-                self._step2_5_basis_precompute(clusters)
-
-        if use_mpi:
-            barrier()
-
-        if not self.args.skip_ed:
-            self._step3_ed(clusters)
-        else:
+        old_handler = None
+        if threading.current_thread() is threading.main_thread():
+            def _on_term(signum, frame):  # scancel / time limit: stop like Ctrl-C, so the run cleans up
+                raise KeyboardInterrupt(f"signal {signum}")
+            old_handler = signal.signal(signal.SIGTERM, _on_term)
+        interrupted = False
+        try:
+            for n, (k, key) in enumerate(todo or (), 1):
+                self._run_point(self.points[k], key, n, len(todo), use_mpi, rank0)
+        except KeyboardInterrupt:
+            interrupted = True
+            raise
+        finally:
+            if old_handler is not None:
+                signal.signal(signal.SIGTERM, old_handler)
+            self.args = self.base_args
             if rank0:
-                logging.info("Skipping ED step.")
+                self._finish(interrupted)
+            if use_mpi:
+                barrier()
+        return 1 if self.failed else 0
 
-        if use_mpi:
-            barrier()
-
-        # The per-store eviction check never fires in the parallel/MPI ED paths (a fresh cache
-        # object per cluster job), so apply the budget once here, from the process owning the run.
-        if rank0 and not self.args.skip_ed:
-            self.eig_cache.enforce_budget()
-
+    def _run_point(self, pt: Point, key: str, n: int, total: int, use_mpi: bool, rank0: bool) -> None:
+        self.args = pt.args
+        t0 = time.monotonic()
+        point_dir = os.path.join(self.tmp_root, f"point_{pt.row:06d}")
+        self.ham_dir = os.path.join(point_dir, "hamiltonians")
+        self.ed_dir = os.path.join(point_dir, "ed_results")
+        ok, reason, set_name, clusters = True, None, None, None
         if rank0:
-            if not self.args.skip_nlc:
-                self._step4_summation()
-            else:
-                logging.info("Skipping NLCE summation step.")
+            logging.info("=" * 80)
+            logging.info("Point %d of %d (table row %d): %s", n, total, pt.row, _short(pt.params))
+            logging.info("=" * 80)
+            try:
+                os.makedirs(self.ham_dir, exist_ok=True)
+                os.makedirs(self.ed_dir, exist_ok=True)
+                set_name = self._cluster_set()
+                clusters = self._discover_clusters()
+                self._step2_hamiltonians(clusters)
+                if self.pipeline.needs_basis_precompute(self.args) and not getattr(
+                    self.args, "skip_basis_precompute", False
+                ):
+                    self._step2_5_basis_precompute(clusters)
+            except Exception as exc:  # noqa: BLE001 - one point's failure must not stop the grid
+                ok, reason = False, _reason(exc)
+        if use_mpi:
+            ok, self.cluster_info_dir = bcast((ok, self.cluster_info_dir))
+            if ok and not rank0:
+                clusters = get_cluster_files(self.cluster_info_dir)
 
+        n_ok = n_total = None
+        if ok:
+            try:
+                n_ok, n_total = self._step3_ed(clusters)
+            except Exception as exc:  # noqa: BLE001
+                ok, reason = False, _reason(exc)
+            if use_mpi:
+                barrier()
+            # The per-store eviction check never fires in the parallel/MPI ED paths (a fresh cache
+            # object per cluster job), so apply the budget once here, from the process owning the run.
+            if rank0:
+                self.eig_cache.enforce_budget()
+
+        if not rank0:
+            return
+        if ok:
+            try:
+                data = self._step4_summation()
+                extra = {"n_clusters": len(clusters)}
+                if n_ok is not None and n_ok < n_total:
+                    extra["ed_clusters_failed"] = int(n_total - n_ok)
+                name = self.results.write_point(
+                    key, params=pt.params, args=jsonable(vars(pt.args)), data=data, row=pt.row,
+                    cluster_set=set_name, seconds=time.monotonic() - t0, extra_attrs=extra)
+                self.computed.append(name)
+                logging.info("Point %d of %d written to %s as /points/%s (%.1f s).",
+                             n, total, H5_NAME, name, time.monotonic() - t0)
+                shutil.rmtree(point_dir, ignore_errors=True)
+                return
+            except Exception as exc:  # noqa: BLE001
+                ok, reason = False, _reason(exc)
+        self.failed.append((pt.row, pt.params, point_dir, reason))
+        logging.error("Point %d of %d (table row %d) FAILED: %s", n, total, pt.row, reason)
+        logging.error("Its intermediate files are kept in %s", point_dir)
+
+    def _finish(self, interrupted: bool) -> None:
+        tmp = self.tmp_root
+        if self.failed:
+            logging.error("=" * 80)
+            logging.error("%d point(s) failed; %d written to %s this run. Intermediate files kept in %s:",
+                          len(self.failed), len(self.computed), self.h5_path, tmp)
+            for row, params, folder, reason in self.failed:
+                logging.error("  row %d %s: %s -> %s", row, _short(params), reason, folder)
+            logging.error("Resubmit the same command to retry them: finished points are skipped.")
+        elif tmp and os.path.isdir(tmp):
+            shutil.rmtree(tmp, ignore_errors=True)
+            if interrupted:
+                logging.warning("Run interrupted after %d point(s); removed %s. Resubmit the same command to "
+                                "resume: finished points are skipped.", len(self.computed), tmp)
+        if not interrupted:
             self._banner_bottom()
 
     # ----------------------------------------------------------- helpers
@@ -242,26 +344,26 @@ class NLCEWorkflow:
     def _banner_top(self) -> None:
         logging.info("=" * 80)
         logging.info(
-            "NLCE workflow:  geometry=%s  pipeline=%s",
-            self.geometry.name, self.pipeline.name,
+            "NLCE workflow:  geometry=%s  pipeline=%s  QED_NLCE_Spin %s",
+            self.geometry.name, self.pipeline.name, t3_commit(),
         )
-        logging.info("  max_order=%d  base_dir=%s", self.args.max_order, self.base_dir)
+        logging.info("  max_order=%d  points=%d  output=%s", self.args.max_order, len(self.points),
+                     self.h5_path)
         logging.info("=" * 80)
 
     def _banner_bottom(self) -> None:
         logging.info("=" * 80)
-        logging.info("NLCE workflow completed.")
-        logging.info("Results in: %s", self.base_dir)
+        logging.info("NLCE workflow completed: %d point(s) computed, %d failed.", len(self.computed),
+                     len(self.failed))
+        logging.info("Results in: %s", self.h5_path)
         logging.info("=" * 80)
 
     def _discover_clusters(self) -> list[ClusterEntry]:
         if not os.path.exists(self.cluster_info_dir):
-            logging.error("Cluster info directory not found: %s", self.cluster_info_dir)
-            sys.exit(1)
+            raise PointFailed(f"cluster info directory not found: {self.cluster_info_dir}")
         clusters = get_cluster_files(self.cluster_info_dir)
         if not clusters:
-            logging.error("No cluster files discovered in %s", self.cluster_info_dir)
-            sys.exit(1)
+            raise PointFailed(f"no cluster files in {self.cluster_info_dir}")
         logging.info("Discovered %d clusters in %s", len(clusters), self.cluster_info_dir)
         return clusters
 
@@ -298,69 +400,39 @@ class NLCEWorkflow:
             payload.update(sig(self.args))
         return payload
 
+    def _cluster_set(self) -> str:
+        """Make this point's cluster list available in the temporary folder: enumerate it once per run and
+        signature, or restore it from nlce.h5 when an earlier run stored it. Returns the set's name there."""
+        sig = self._generation_marker_payload()
+        sig_s = json.dumps(jsonable(sig), sort_keys=True)
+        if sig_s in self._sets:
+            name, self.cluster_dir, self.cluster_info_dir = self._sets[sig_s]
+            return name
+        base = os.path.join(self.tmp_root, f"clusters_{len(self._sets)}")
+        order = self.args.max_order
+        self.cluster_dir = os.path.join(base, f"{self.geometry.cluster_dir_prefix}{order}")
+        self.cluster_info_dir = self.geometry.cluster_info_path(base, order)
+        name = self.results.cluster_set(sig)
+        if name is not None:
+            files = self.results.cluster_files(name)
+            write_cluster_dir(files, self.cluster_info_dir)
+            logging.info("Cluster set %s (%s) restored from %s: %d files, not enumerated again.",
+                         name, sig_s, H5_NAME, len(files))
+        else:
+            self._step1_clusters()
+            name = self.results.add_cluster_set(sig, cluster_dir_files(self.cluster_info_dir))
+            logging.info("Cluster set %s (%s) stored in %s.", name, sig_s, H5_NAME)
+        self._sets[sig_s] = (name, self.cluster_dir, self.cluster_info_dir)
+        return name
+
     def _step1_clusters(self) -> None:
-        logging.info("=" * 80)
         logging.info("Step 1: Cluster generation (%s)", self.geometry.name)
-        logging.info("=" * 80)
-
-        import glob
-        import json
-
-        marker = os.path.join(self.cluster_info_dir, ".generation_complete.json")
-        payload = self._generation_marker_payload()
-        sub_info = os.path.join(self.cluster_info_dir, "subclusters_info.txt")
-
-        def _count_cluster_files() -> int:
-            return len(glob.glob(
-                os.path.join(self.cluster_info_dir, "cluster_*_order_*.dat")))
-
-        if os.path.isfile(marker):
-            try:
-                with open(marker) as f:
-                    existing = json.load(f)
-            except (OSError, json.JSONDecodeError):
-                existing = None
-            existing_count = (existing or {}).pop("n_cluster_files", -1) \
-                if isinstance(existing, dict) else -1
-            if existing == payload and os.path.isfile(sub_info) \
-                    and os.path.getsize(sub_info) > 0 \
-                    and _count_cluster_files() == existing_count \
-                    and existing_count > 0:
-                logging.info(
-                    "Cluster generation already complete for %s (%d cluster "
-                    "files, marker matches); skipping. Delete %s to force "
-                    "regeneration.", payload, existing_count, marker,
-                )
-                return
-            logging.info(
-                "Generation marker present but stale/incomplete (marker=%s "
-                "want=%s, files=%d recorded=%d); regenerating.",
-                existing, payload, _count_cluster_files(), existing_count,
-            )
-
+        self.n_cluster_generations += 1
         ok = self.geometry.generate_clusters(self.args, self.args.max_order, self.cluster_dir)
         if not ok:
-            logging.error("Cluster generation failed for geometry=%s", self.geometry.name)
-            sys.exit(1)
-
-        # Success marker (written AFTER all generator outputs, so a crash
-        # mid-generation never leaves a marker claiming completeness).
-        # Records the cluster-file count so partial deletions are detected
-        # on the next run instead of silently truncating the NLCE sum.
-        try:
-            os.makedirs(self.cluster_info_dir, exist_ok=True)
-            record = dict(payload)
-            record["n_cluster_files"] = _count_cluster_files()
-            tmp = f"{marker}.tmp-{os.getpid()}"
-            with open(tmp, "w") as f:
-                json.dump(record, f)
-            os.replace(tmp, marker)
-        except OSError as exc:
-            logging.warning("Could not write generation marker: %s", exc)
-        # Subcluster-table cache: if we just regenerated and the
-        # generator wrote subclusters_info.txt, persist it. If the
-        # generator skipped that step (or its output is empty), try
-        # the cache.
+            raise PointFailed(f"cluster generation failed for geometry={self.geometry.name}")
+        # Subcluster-table cache: persist a freshly generated subclusters_info.txt; if the generator
+        # skipped that step (or its output is empty), try the cache.
         try:
             sub_info = os.path.join(self.cluster_info_dir, "subclusters_info.txt")
             if os.path.isfile(sub_info) and os.path.getsize(sub_info) > 0:
@@ -434,7 +506,7 @@ class NLCEWorkflow:
 
     # ------------------------------------------------------------ step 3
 
-    def _step3_ed(self, clusters: list[ClusterEntry]) -> None:
+    def _step3_ed(self, clusters: list[ClusterEntry]) -> tuple[int, int]:
         logging.info("=" * 80)
         logging.info(
             "Step 3: Full dense exact diagonalization in-process "
@@ -480,8 +552,7 @@ class NLCEWorkflow:
             jobs.append((cluster, payload))
 
         if not jobs:
-            logging.warning("No ED jobs to run.")
-            return
+            raise PointFailed("no cluster could be set up for ED (see the warnings above)")
 
         n_total = len(jobs)
         n_ok = 0
@@ -526,13 +597,11 @@ class NLCEWorkflow:
                     "worker errors above for details.",
                     n_total - n_ok, n_total,
                 )
-            logging.error(
-                "Aborting before NLCE summation -- a partial order-%d sum "
-                "would silently look complete. Pass --allow_incomplete_ed "
-                "to proceed anyway (e.g. for exploratory runs).",
-                self.args.max_order,
-            )
-            sys.exit(1)
+            raise PointFailed(
+                f"ED incomplete ({n_total - n_ok} of {n_total} clusters failed); a partial "
+                f"order-{self.args.max_order} sum would silently look complete. Pass "
+                "--allow_incomplete_ed to proceed anyway (e.g. for exploratory runs)")
+        return n_ok, n_total
 
     # ---- serial / parallel ED dispatch helpers ----
 
@@ -677,57 +746,46 @@ class NLCEWorkflow:
 
     # ------------------------------------------------------------ step 4
 
-    def _step4_summation(self) -> None:
-        logging.info("=" * 80)
+    def _step4_summation(self) -> dict:
         logging.info("Step 4: NLCE summation (pipeline=%s)", self.pipeline.name)
-        logging.info("=" * 80)
         order_cutoff = getattr(self.args, "order_cutoff", None) or self.args.max_order
-        cmd = self.pipeline.summation_command(
-            self.args,
-            cluster_info_dir=self.cluster_info_dir,
-            ed_dir=self.ed_dir,
-            nlc_dir=self.nlc_dir,
-            order_cutoff=order_cutoff,
-        )
-        if cmd is None:
-            logging.info("Pipeline %s declared no summation step.", self.pipeline.name)
-            return
-        logging.info("Running: %s", " ".join(cmd))
-        # Tee the kernel's stdout/stderr into a persistent log: the
-        # summation prints load-bearing diagnostics (OFTLM cancellation
-        # warnings, temp-grid clamp warnings, SKIPPED clusters) that
-        # would otherwise be lost in nohup/slurm runs. Also surface any
-        # WARNING lines into the workflow log.
-        sum_log = os.path.join(self.nlc_dir, "summation.log")
+        # The kernels print load-bearing diagnostics (OFTLM cancellation warnings, temperature-grid
+        # clamps, SKIPPED clusters): capture them into nlce.log.
+        buf = io.StringIO()
         try:
-            proc = subprocess.run(
-                cmd, check=True, capture_output=True, text=True,
-            )
-            with open(sum_log, "w") as f:
-                f.write(proc.stdout)
-                if proc.stderr:
-                    f.write("\n===== STDERR =====\n")
-                    f.write(proc.stderr)
+            with contextlib.redirect_stdout(buf):
+                data = self.pipeline.summarize(
+                    self.args,
+                    cluster_info_dir=self.cluster_info_dir,
+                    ed_dir=self.ed_dir,
+                    order_cutoff=order_cutoff,
+                )
+        finally:
             n_warn = 0
-            for line in proc.stdout.splitlines() + proc.stderr.splitlines():
+            for line in buf.getvalue().splitlines():
+                if not line.strip():
+                    continue
                 upper = line.upper()
                 if "WARNING" in upper or "SKIPPED" in upper:
-                    logging.warning("summation: %s", line.strip())
+                    logging.warning("summation: %s", line.rstrip())
                     n_warn += 1
-            logging.info(
-                "NLCE summation completed (%d warnings; full output: %s).",
-                n_warn, sum_log,
-            )
-        except subprocess.CalledProcessError as e:
-            with open(sum_log, "w") as f:
-                f.write(e.stdout or "")
-                f.write("\n===== STDERR =====\n")
-                f.write(e.stderr or "")
-            logging.error(
-                "NLCE summation FAILED (exit %s). Output: %s\nLast stderr:\n%s",
-                e.returncode, sum_log,
-                "\n".join((e.stderr or "").splitlines()[-15:]),
-            )
-            # A dead summation must not masquerade as a completed workflow
-            # (unattended monitors key on the exit code).
-            sys.exit(1)
+                else:
+                    logging.info("summation: %s", line.rstrip())
+        logging.info("NLCE summation completed (%d warnings).", n_warn)
+        return data
+
+
+def _short(params: dict, limit: int = 240) -> str:
+    """A point's model parameters on one line, for the log."""
+    s = ", ".join(f"{k}={v}" for k, v in params.items())
+    return s if len(s) <= limit else s[:limit] + " ..."
+
+
+def _reason(exc: BaseException) -> str:
+    logging.debug("point failure", exc_info=exc)
+    if isinstance(exc, PointFailed):
+        return str(exc)
+    import traceback
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-3:]).strip()
+    logging.error("%s", tb)
+    return f"{type(exc).__name__}: {exc}"

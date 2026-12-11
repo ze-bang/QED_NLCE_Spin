@@ -4,21 +4,19 @@ For each cluster, computes the full eigenvalue spectrum in-process via
 the self-contained symmetry-adapted dense solver
 (:func:`qed_nlce.ed.solve_spectrum`).
 
-Summation kernel:
+Summation kernel (called in-process; the arrays go to ``nlce.h5``):
 
-* Pyrochlore -> ``NLC_sum.py``
-* Triangular -> ``NLC_sum_triangular.py`` (with the triangular-specific
+* Pyrochlore -> ``run/NLC_sum.py::summarize``
+* Triangular -> ``run/NLC_sum_triangular.py::summarize`` (with the triangular-specific
   ``--temp_points_file`` / ``--resummation`` knobs forwarded).
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from typing import Optional
 
 from ..core import EDOptions, Pipeline, register_pipeline
-from ..geometries import _paths
 
 
 @register_pipeline
@@ -41,11 +39,11 @@ class FullEDPipeline(Pipeline):
         g.add_argument("--measure_spin", action="store_true",
                        help="Forward --measure_spin to ED")
         g.add_argument("--SI_units", action="store_true",
-                       help="Convert NLCE-summation output to SI units (J/(mol·K) etc.)")
+                       help="Convert the summed properties to SI units (J/(mol·K) etc.)")
         g.add_argument("--resummation", type=str, default=None,
-                       help="Resummation written to the main nlc_<prop>.txt curves "
+                       help="Resummation of each property's 'value' curve in nlce.h5 "
                             "(default: 'auto' = Euler for pyrochlore, 'euler' for triangular); "
-                            "the pyrochlore kernel always writes Euler, Wynn and bare partial sums too")
+                            "the pyrochlore kernel always stores Euler, Wynn and bare partial sums too")
         g.add_argument("--euler_terms", type=int, default=None,
                        help="Pyrochlore kernel: Euler transform over the last N orders (default 3)")
         g.add_argument("--wynn_cycles", type=int, default=None,
@@ -199,66 +197,46 @@ class FullEDPipeline(Pipeline):
 
     # --------------------------------------------------------- summation
 
-    def summation_command(
+    def summarize(
         self,
         args: argparse.Namespace,
         cluster_info_dir: str,
         ed_dir: str,
-        nlc_dir: str,
         order_cutoff: int,
-    ) -> Optional[list[str]]:
+    ) -> dict:
+        """Sum one point's clusters in-process; returns its arrays for ``nlce.h5`` (layout:
+        :mod:`qed_nlce.results`). The kernels print their diagnostics; the workflow logs them."""
         geometry_name = getattr(args, "geometry", "")
 
         if geometry_name.startswith("triangular"):
-            resummation = args.resummation or "euler"
-            cmd = [
-                sys.executable,
-                _paths.NLC_SUM_TRIANGULAR,
-                f"--cluster_dir={cluster_info_dir}",
-                f"--eigenvalue_dir={ed_dir}",
-                f"--output_dir={nlc_dir}",
-                f"--max_order={order_cutoff}",
-                f"--resummation={resummation}",
-            ]
-            if getattr(args, "temp_points_file", None):
-                cmd.append(f"--temp_points_file={args.temp_points_file}")
-            else:
-                cmd += [
-                    f"--temp_min={args.temp_min}",
-                    f"--temp_max={args.temp_max}",
-                    f"--temp_bins={args.temp_bins}",
-                ]
-            if getattr(args, "measure_spin", False):
-                cmd.append("--measure_spin")
-            if getattr(args, "SI_units", False):
-                cmd.append("--SI_units")
-            if getattr(args, "energy_unit", "dimensionless") != "dimensionless":
-                cmd.append(f"--energy_unit={args.energy_unit}")
-            return cmd
+            from ..run import NLC_sum_triangular as K
+            nlc, results, _max_order, method = K.summarize(
+                cluster_info_dir, ed_dir,
+                temp_min=args.temp_min, temp_max=args.temp_max, temp_bins=args.temp_bins,
+                temp_points_file=getattr(args, "temp_points_file", None) or None,
+                max_order=order_cutoff,
+                measure_spin=bool(getattr(args, "measure_spin", False)),
+                SI_units=bool(getattr(args, "SI_units", False)),
+                energy_unit=getattr(args, "energy_unit", "dimensionless"),
+                resummation=args.resummation or "euler",
+            )
+            return K.result_tree(nlc, results, method)
 
-        # default: pyrochlore (NLC_sum.py)
-        resummation = args.resummation or "auto"
-        cmd = [
-            sys.executable,
-            _paths.NLC_SUM_FULL,
-            f"--cluster_dir={cluster_info_dir}",
-            f"--eigenvalue_dir={ed_dir}",
-            f"--output_dir={nlc_dir}",
-            "--plot",
-            f"--temp_min={args.temp_min}",
-            f"--temp_max={args.temp_max}",
-            f"--temp_bins={args.temp_bins}",
-            f"--resummation_method={resummation}",
-        ]
-        if getattr(args, "SI_units", False):
-            cmd.append("--SI_units")
-        if order_cutoff and order_cutoff != args.max_order:
-            cmd.append(f"--order_cutoff={order_cutoff}")
-        if getattr(args, "observables", ""):
-            cmd.append(f"--observables={args.observables}")
+        # default: pyrochlore kernel (run/NLC_sum.py)
+        from ..run import NLC_sum as K
+        kw = {}
         for flag in ("euler_terms", "wynn_cycles", "resum_min_order"):
             if getattr(args, flag, None) is not None:
-                cmd.append(f"--{flag}={getattr(args, flag)}")
-        if getattr(args, "energy_unit", "dimensionless") != "dimensionless":
-            cmd.append(f"--energy_unit={args.energy_unit}")
-        return cmd
+                kw[flag] = getattr(args, flag)
+        nlc, results = K.summarize(
+            cluster_info_dir, ed_dir,
+            temp_min=args.temp_min, temp_max=args.temp_max, temp_bins=args.temp_bins,
+            resummation_method=args.resummation or "auto",
+            order_cutoff=order_cutoff if (order_cutoff and order_cutoff != args.max_order) else None,
+            SI_units=bool(getattr(args, "SI_units", False)),
+            energy_unit=getattr(args, "energy_unit", "dimensionless"),
+            observables=[x.strip() for x in str(getattr(args, "observables", "") or "").split(",")
+                         if x.strip()],
+            **kw,
+        )
+        return K.result_tree(nlc, results)

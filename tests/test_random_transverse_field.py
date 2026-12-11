@@ -200,9 +200,20 @@ def _run(tmp_path, tag, order, J, h, extra=(), cache=False):
 
 
 def _partial(base, order, prop, stderr=False):
-    suffix = "_stderr" if stderr else ""
-    a = np.loadtxt(base / f"nlc_results_order_{order}" / f"nlc_partial_sums_{prop}{suffix}.txt")
-    return a[:, 0], a[:, 1:]
+    """(T, partial sums or their standard errors [T, order]) of the run's single point."""
+    import qed_nlce
+    p = qed_nlce.load(base)[0]
+    assert p["orders"][-1] == order
+    return p["T"], p[prop]["partial_stderr" if stderr else "partial"].T
+
+
+def _cluster_files(base, dest):
+    """Write the run's stored cluster list (nlce.h5) to ``dest``; returns that folder."""
+    import qed_nlce
+    from qed_nlce.results import write_cluster_dir
+    run = qed_nlce.load(base)
+    write_cluster_dir(run.clusters[run[0]["cluster_set"]]["files"].items(), str(dest))
+    return dest
 
 
 def _two_level(eps, hz, T):
@@ -230,7 +241,7 @@ def test_single_site_is_the_two_level_average(tmp_path):
     # (1) order 0 = mean over the realizations actually drawn, cluster by cluster
     want = {k: np.zeros_like(T) for k in ("energy", "specific_heat", "entropy", "free_energy",
                                           "magnetization")}
-    files = glob.glob(str(base / "clusters_order_2" / "cluster_info_order_2" / "cluster_*_order_0.dat"))
+    files = glob.glob(str(_cluster_files(base, tmp_path / "clusters") / "cluster_*_order_0.dat"))
     assert files
     for path in files:
         cd = read_cluster_file(path)
@@ -262,13 +273,16 @@ def test_zero_splitting_is_the_clean_run(tmp_path):
     a = _run(tmp_path, "clean", 2, FULL, 0.8, ["--observables=magnetization"])
     b = _run(tmp_path, "d0", 2, FULL, 0.8, ["--observables=magnetization", "--rtf_dist=delta",
                                             "--rtf_center=0"])
-    assert not glob.glob(str(b / "hamiltonians_order_2" / "**" / "disorder.json"), recursive=True)
-    names = sorted(os.listdir(a / "nlc_results_order_2"))
-    assert names == sorted(os.listdir(b / "nlc_results_order_2"))
-    for f in names:
-        if f.endswith(".txt"):
-            assert (a / "nlc_results_order_2" / f).read_bytes() == \
-                   (b / "nlc_results_order_2" / f).read_bytes(), f
+    # a zero splitting is no disorder at all (no realizations drawn), and the numbers are the clean run's
+    assert make_rtf_spec("delta", 0.0, center=0.0) is None
+    import qed_nlce
+    pa, pb = qed_nlce.load(a)[0], qed_nlce.load(b)[0]
+    np.testing.assert_array_equal(pa["T"], pb["T"])
+    for prop in ("energy", "specific_heat", "entropy", "free_energy", "magnetization"):
+        assert sorted(pa[prop]) == sorted(pb[prop]), prop
+        for k, v in pa[prop].items():
+            if k != "attrs":
+                np.testing.assert_array_equal(v, pb[prop][k], err_msg=f"{prop} {k}")
 
 
 def _cubic16_sites():

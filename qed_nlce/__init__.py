@@ -25,7 +25,12 @@ Public package layout
 * :mod:`qed_nlce.cli`
     Unified CLI: ``python -m qed_nlce``. Selects one geometry
     and one pipeline at the command line, composes them via
-    :class:`NLCEWorkflow`, runs the four-step pipeline.
+    :class:`NLCEWorkflow`, runs the four-step pipeline for every
+    parameter point. A run writes exactly ``nlce.h5`` and ``nlce.log``.
+
+* :mod:`qed_nlce.results`
+    The ``nlce.h5`` format: :func:`load` (``qed_nlce.load(path)``) returns
+    the arrays per point; :func:`load_point` reads one point.
 
 * :mod:`qed_nlce.prep`
     Cluster generators (run by ``Geometry`` implementations).
@@ -62,7 +67,9 @@ from . import core  # noqa: F401
 # legacy shim — re-exports from .core (kept for downstream callers)
 from . import _common  # noqa: F401
 
-__all__ = ["core", "_common", "support", "__version__"]
+__all__ = ["core", "_common", "support", "load", "load_point", "__version__"]
+
+from .results import load, load_point  # noqa: E402,F401  (the reader of nlce.h5)
 
 
 def support(model, expansion=None, max_order=None) -> dict:

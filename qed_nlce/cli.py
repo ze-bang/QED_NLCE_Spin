@@ -1,36 +1,35 @@
-"""Unified NLCE CLI: ``python -m qed_nlce`` (or ``qed_nlce.cli``).
+"""Unified NLCE CLI: ``qed-nlce`` or ``python -m qed_nlce`` (``qed_nlce.cli``).
 
-The canonical entry point. Selects exactly one Geometry and one
-Pipeline at the command line; the chosen pair injects its own
-parameter flags into the parser, then NLCEWorkflow runs all four
-pipeline steps.
+The canonical entry point. Selects one Geometry (``--geometry``) and the pipeline (``full_ed``, the default); the
+pair injects its own parameter flags into the parser, then NLCEWorkflow runs every parameter point.
+
+Output: the folder ``--base_dir`` receives exactly two files, ``nlce.h5`` (every point's temperature grid, partial
+sums and resummed curves, the run arguments, the cluster list once, the T3 commit and the QED_Spin build) and
+``nlce.log``. Read the results with ``qed_nlce.load(path)``. Intermediate files go to a temporary folder that is
+removed at the end (kept when a point fails, and named in the log).
 
 Quick examples::
 
-    # Pyrochlore, full ED, max_order=4
-    python -m qed_nlce \
-        --geometry=pyrochlore --pipeline=full_ed \
-        --max_order=4 --base_dir=runs/pyro_full
+    # Pyrochlore XXZ, max_order=4, one point
+    qed-nlce --geometry pyrochlore --max_order 4 --Jxx 0.2 --Jyy 0.2 --Jzz 1 --thermo \
+        --base_dir runs/pyro
 
-    # Pyrochlore, FTLM with hybrid full-ED, max_order=5, GPU
-    python -m qed_nlce \
-        --geometry=pyrochlore --pipeline=ftlm \
-        --max_order=5 --use_gpu --hybrid_threshold=10 \
-        --base_dir=runs/pyro_ftlm
+    # A grid: one run, one row per point (columns = model options); clusters are enumerated once, and a
+    # resubmission into the same --base_dir skips the points already in nlce.h5
+    qed-nlce --geometry pyrochlore --max_order 4 --thermo --points grid.txt --base_dir runs/grid
 
-    # Triangular triangle-based, Lanczos-boost
-    python -m qed_nlce \
-        --geometry=triangular_triangle --pipeline=lanczos_boost \
-        --max_order=4 --J1=1.0 --J2=0.5 \
-        --base_dir=runs/tri_lb
+    # Triangular triangle-based expansion
+    qed-nlce --geometry triangular_triangle --max_order 6 --J1 1 --J2 0.1 --base_dir runs/tri
+
+    # Any spin-1/2 lattice from a spin_model/1 file (qed_nlce.spinmodel)
+    qed-nlce --model square_heisenberg.json --expansion site --max_order 10 --base_dir runs/sq
 
     # List all registered geometries / pipelines
-    python -m qed_nlce --list
+    qed-nlce --list
 
-To see a full help including the geometry- and pipeline-specific
-flags, you must specify both first::
+The full help including the geometry-specific flags needs the geometry::
 
-    python -m qed_nlce --geometry=pyrochlore --pipeline=ftlm --help
+    qed-nlce --geometry pyrochlore --help
 """
 
 from __future__ import annotations
@@ -44,6 +43,8 @@ from typing import Sequence
 # registration side-effects.
 from qed_nlce import geometries as _geom_pkg  # noqa: F401
 from qed_nlce import pipelines as _pipe_pkg  # noqa: F401
+from qed_nlce.core.points import read_table, row_argv
+from qed_nlce.core.workflow import Point
 from qed_nlce.core import (
     NLCEWorkflow,
     get_geometry,
@@ -61,7 +62,13 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--order_cutoff", type=int, default=None,
                    help="Truncate the NLCE summation at this order (default: --max_order)")
     g.add_argument("--base_dir", type=str, default="./nlce_results",
-                   help="Output directory tree root")
+                   help="Output folder: receives nlce.h5 (results) and nlce.log, nothing else. A rerun "
+                        "into the same folder skips the points already complete in nlce.h5")
+    g.add_argument("--points", type=str, default=None, metavar="FILE",
+                   help="Parameter table: one point per row, whitespace-separated, the first line names "
+                        "the columns (model options of the geometry, e.g. 'Jzz Jxx Jyy h'; field_dir as "
+                        "'1,1,0'; flags as 1/0). Options not in the table keep their command-line value. "
+                        "Clusters are enumerated once per run; every point is one group in nlce.h5")
 
     # Temperature grid (geometry/pipeline defaults override these on
     # post-parse if the user didn't pass them; see main()).
@@ -71,15 +78,10 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--thermo", action="store_true",
                    help="Compute per-cluster thermodynamics (auto-on for FTLM)")
 
-    # Pipeline-step skipping.
-    g.add_argument("--skip_cluster_gen", action="store_true",
-                   help="Skip cluster generation step")
-    g.add_argument("--skip_ham_prep", action="store_true",
-                   help="Skip Hamiltonian preparation step")
-    g.add_argument("--skip_ed", action="store_true",
-                   help="Skip exact diagonalization step")
-    g.add_argument("--skip_nlc", action="store_true",
-                   help="Skip NLCE summation step")
+    # Retired: a run keeps no intermediate files, so there is no step to skip. Still parsed, to refuse
+    # them with a reason instead of argparse's "unrecognized arguments".
+    for flag in RETIRED_SKIP_FLAGS:
+        g.add_argument(f"--{flag}", action="store_true", help=argparse.SUPPRESS)
 
     # Parallelism. Applies to:
     #   * cluster-prep (some geometries),
@@ -131,6 +133,9 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
                    help=argparse.SUPPRESS)
     g.add_argument("--auto_in_process", action="store_true",
                    help=argparse.SUPPRESS)
+
+
+RETIRED_SKIP_FLAGS = ("skip_cluster_gen", "skip_ham_prep", "skip_ed", "skip_nlc")
 
 
 def _human(n: int) -> str:
@@ -312,34 +317,57 @@ def main(argv: Sequence[str] | None = None) -> int:
                         choices=list_pipelines())
 
     _add_common_arguments(parser)
+    before = {a.dest for a in parser._actions}
     geometry.add_arguments(parser)
+    geom_dests = [a.dest for a in parser._actions if a.dest not in before]
     pipeline.add_arguments(parser)
 
     args = parser.parse_args(argv)
+    for flag in RETIRED_SKIP_FLAGS:
+        if getattr(args, flag, False):
+            parser.error(f"--{flag} is retired: a run keeps no intermediate files (each point is one group "
+                         "of nlce.h5), and a rerun into the same --base_dir skips the points already there")
 
-    # Allow the geometry to adjust defaults that depend on pipeline arg groups
-    # being fully registered (e.g. energy_unit for meV-coupled geometries).
-    geometry.finalize_args(args)
+    def finalize(ns: argparse.Namespace) -> None:
+        # Allow the geometry to adjust defaults that depend on pipeline arg groups
+        # being fully registered (e.g. energy_unit for meV-coupled geometries).
+        geometry.finalize_args(ns)
+        # Apply geometry-default temperature grid if user didn't override.
+        if ns.temp_min is None:
+            ns.temp_min = geometry.default_temp_min
+        if ns.temp_max is None:
+            ns.temp_max = geometry.default_temp_max
+        if ns.temp_bins is None:
+            ns.temp_bins = geometry.default_temp_bins
+        # Pipeline auto-thermo: FTLM always wants thermo.
+        if pipeline.needs_thermo(ns):
+            ns.thermo = True
+        # Stash geometry name on args so pipelines can read it (used by
+        # the FullED summation dispatch).
+        ns.geometry = pre_args.geometry
 
-    # Apply geometry-default temperature grid if user didn't override.
-    if args.temp_min is None:
-        args.temp_min = geometry.default_temp_min
-    if args.temp_max is None:
-        args.temp_max = geometry.default_temp_max
-    if args.temp_bins is None:
-        args.temp_bins = geometry.default_temp_bins
+    points = []
+    if args.points:
+        try:
+            header, rows = read_table(args.points)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        for r, cells in enumerate(rows, 1):
+            try:
+                ns = parser.parse_args(argv + row_argv(parser, header, cells, set(geom_dests)))
+                finalize(ns)
+            except ValueError as exc:
+                parser.error(f"{args.points}, point {r}: {exc}")
+            points.append(Point(r, {d: getattr(ns, d) for d in geom_dests}, ns))
+    else:
+        try:
+            finalize(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+        points.append(Point(0, {d: getattr(args, d) for d in geom_dests}, args))
 
-    # Pipeline auto-thermo: FTLM always wants thermo.
-    if pipeline.needs_thermo(args):
-        args.thermo = True
-
-    # Stash geometry name on args so pipelines can read it (used by
-    # the FullED summation dispatch).
-    args.geometry = pre_args.geometry
-
-    workflow = NLCEWorkflow(geometry, pipeline, args)
-    workflow.run()
-    return 0
+    workflow = NLCEWorkflow(geometry, pipeline, args, points=points)
+    return workflow.run()
 
 
 if __name__ == "__main__":

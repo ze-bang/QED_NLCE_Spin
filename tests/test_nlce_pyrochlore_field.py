@@ -32,12 +32,15 @@ def _run(tmp_path, tag, order, J, h, extra=()):
             f"--base_dir={base}", "--no_cache", f"--Jxx={J['Jxx']}", f"--Jyy={J['Jyy']}",
             f"--Jzz={J['Jzz']}", f"--h={h}", *TGRID, *extra]
     assert nlce_main(argv) == 0
-    return base / f"nlc_results_order_{order}"
+    assert sorted(os.listdir(base)) == ["nlce.h5", "nlce.log"]
+    return base
 
 
 def _partial(d, prop):
-    a = np.loadtxt(d / f"nlc_partial_sums_{prop}.txt")
-    return a[:, 0], a[:, 1:]
+    """(T, partial sums [T, order]) of the run's single point."""
+    import qed_nlce
+    p = qed_nlce.load(d)[0]
+    return p["T"], p[prop]["partial"].T
 
 
 def _schottky(x):

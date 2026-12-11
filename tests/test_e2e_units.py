@@ -34,10 +34,11 @@ def _run(base_dir, geometry, extra):
                        timeout=600)
     assert r.returncode == 0, (
         f"CLI failed ({r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-    hits = list(Path(base_dir).glob("nlc_results_order_*/nlc_entropy.txt"))
-    assert hits, "no nlc_entropy.txt produced"
-    d = np.loadtxt(hits[0])
-    T, S = d[:, 0], d[:, 1]
+    # one run, one file: the folder holds nlce.h5 and nlce.log, nothing else
+    assert sorted(p.name for p in Path(base_dir).iterdir()) == ["nlce.h5", "nlce.log"]
+    import qed_nlce
+    pt = qed_nlce.load(base_dir)[0]
+    T, S = pt["T"], pt["entropy"]["value"]
     return float(S[np.argmax(T)])
 
 

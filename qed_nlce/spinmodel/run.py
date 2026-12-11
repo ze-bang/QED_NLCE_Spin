@@ -13,8 +13,10 @@ with Y_cs the number of embeddings of subcluster s in c and L(c) the embeddings 
 per-site property at order n. Temperatures are in the file's energy unit. The constant energy shift of the file
 (per unit cell) is added to E and F per site.
 
-Output in ``--base_dir``: ``nlce_spin_model.json`` (model, provenance, cluster table, temperature grid, partial
-sums, Euler and Wynn estimates) and ``nlc_partial_sums_<prop>.txt`` (T, S_n per order) for E, C, S, F.
+Output in ``--base_dir``: ``nlce.h5`` and ``nlce.log``, nothing else (:mod:`qed_nlce.results`). The run is one
+point of ``nlce.h5``: temperature grid, partial sums, Euler and Wynn estimates of E, C, S, F, and the model and
+provenance (attribute ``run_info``); the cluster table is stored once as cluster set ``clusters.json``. A rerun with
+the same file, expansion, order and grid into the same folder finds the point and does nothing.
 
 ``qed-nlce --model FILE --support [--expansion EXP] [--max_order N]`` prints the ``support/1`` answer instead
 (:mod:`.support`): whether this code can run the file, from the same reading and refusals as a run.
@@ -25,36 +27,20 @@ import argparse
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 
 from .clusters import enumerate_clusters
 from .lattice import LatticeModel, RefusedModel, import_spin_model
+from ..results import t3_commit  # noqa: F401  (re-exported: callers import it from here)
 
 __all__ = ["main", "run", "cluster_document", "t3_commit", "read_document", "lattice_and_clusters",
            "qed_unavailable"]
 
 PROPS = ("energy", "specific_heat", "entropy", "free_energy")
 FORMAT = "qed_nlce.spin_model_nlce/1"
-
-
-def t3_commit() -> str:
-    root = Path(__file__).resolve().parents[2]
-    f = root / "T3_COMMIT"
-    if f.exists():
-        return f.read_text().strip()
-    try:
-        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True,
-                           text=True, timeout=10)
-        dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                               capture_output=True, text=True, timeout=10).stdout.strip()
-        return (r.stdout.strip() or "unknown") + ("+dirty" if dirty else "")
-    except Exception:
-        return "unknown"
 
 
 def read_document(src) -> dict:
@@ -202,22 +188,29 @@ def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", po
     return res
 
 
-def write_outputs(res: dict, base_dir: str) -> None:
-    os.makedirs(base_dir, exist_ok=True)
-    with open(os.path.join(base_dir, "nlce_spin_model.json"), "w") as f:
-        json.dump(res, f, indent=1)
+ARRAY_KEYS = ("T", "partial_sums", "euler", "wynn", "clusters")
+
+
+def write_outputs(res: dict, base_dir: str, key: str, args: dict, log=print) -> None:
+    """Store a :func:`run` result in ``<base_dir>/nlce.h5``: the cluster table once, and one point (unless the run
+    only enumerated)."""
+    from ..results import H5_NAME, ResultsFile
+    rf = ResultsFile(os.path.join(base_dir, H5_NAME), "spin_model", {"expansion": res["expansion"]}, log=log)
+    sig = {"expansion": res["expansion"], "max_order": res["max_order"],
+           "document_sha256": res["model"].get("document_sha256", "")}
+    set_name = rf.add_cluster_set(sig, [("clusters.json", json.dumps(res["clusters"], indent=0))])
     if "partial_sums" not in res:
         return
-    T = np.asarray(res["T"])
-    head = (f"# {res['model'].get('name', '')} NLCE, {res['expansion']} expansion, per site; T and energies in "
-            f"units of {res['model'].get('energy_unit') or 'the couplings'} (k_B = 1); QED_NLCE_Spin {res['t3_commit']}\n"
-            "# Temperature" + "".join(f"\torder_{o}" for o in res["orders"]) + "\n")
+    data = {"T": np.asarray(res["T"], dtype=float), "orders": np.asarray(res["orders"], dtype=int),
+            "_attrs": {"kernel": "spin_model"}}
     for p in PROPS:
-        S = np.asarray(res["partial_sums"][p])
-        with open(os.path.join(base_dir, f"nlc_partial_sums_{p}.txt"), "w") as f:
-            f.write(head)
-            for i, t in enumerate(T):
-                f.write(f"{t:.16e}" + "".join(f"\t{S[k, i]:.16e}" for k in range(S.shape[0])) + "\n")
+        data[p] = {"partial": np.asarray(res["partial_sums"][p]), "euler": np.asarray(res["euler"][p]),
+                   "wynn": np.asarray(res["wynn"][p])}
+    params = {"model_file": res["model"].get("file", ""), "model_name": res["model"].get("name", ""),
+              "expansion": res["expansion"], "document_sha256": res["model"].get("document_sha256", "")}
+    info = {k: v for k, v in res.items() if k not in ARRAY_KEYS}
+    rf.write_point(key, params=params, args=args, data=data, cluster_set=set_name,
+                   seconds=res.get("seconds"), extra_attrs={"run_info": info})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -237,7 +230,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--support", action="store_true",
                     help="Print the support/1 answer (JSON) for this file and exit 0: which tasks this code can do "
                          "with it, with which expansion, at what cost, and the reason for every refusal")
-    ap.add_argument("--base_dir", default="./nlce_spin_model", help="Output directory")
+    ap.add_argument("--base_dir", default="./nlce_spin_model",
+                    help="Output folder: receives nlce.h5 and nlce.log, nothing else")
     ap.add_argument("--temp_min", type=float, default=0.05)
     ap.add_argument("--temp_max", type=float, default=50.0)
     ap.add_argument("--temp_bins", type=int, default=100, help="Points on a log grid")
@@ -249,7 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--wynn_cycles", type=int, default=2)
     ap.add_argument("--resum_min_order", type=int, default=None)
     ap.add_argument("--enumerate_only", action="store_true",
-                    help="Enumerate and write the cluster table only (no diagonalization)")
+                    help="Enumerate and store the cluster table only (no diagonalization)")
     return ap
 
 
@@ -265,18 +259,39 @@ def main(argv=None) -> int:
     missing = [f for f, v in (("--expansion", args.expansion), ("--max_order", args.max_order)) if v is None]
     if missing:
         ap.error("the following arguments are required: " + ", ".join(missing))
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from ..core.io import setup_logging
+    from ..results import LOG_NAME, H5_NAME, ResultsFile, point_key, jsonable
+    base = os.path.abspath(args.base_dir)
+    os.makedirs(base, exist_ok=True)
+    setup_logging(os.path.join(base, LOG_NAME))
+    logging.info("qed-nlce --model %s --expansion %s --max_order %d (QED_NLCE_Spin %s) -> %s", args.model,
+                 args.expansion, args.max_order, t3_commit(), os.path.join(base, H5_NAME))
     T = np.logspace(np.log10(args.temp_min), np.log10(args.temp_max), args.temp_bins)
     try:
         doc = read_document(args.model)
+    except RefusedModel as exc:
+        logging.error("refused: %s", exc)
+        print(f"qed-nlce: refused: {exc}", file=sys.stderr)
+        return 2
+    import hashlib
+    arg_d = jsonable(vars(args))
+    key = point_key({**arg_d, "model": hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()})
+    h5 = os.path.join(base, H5_NAME)
+    if not args.enumerate_only and os.path.exists(h5):
+        done = ResultsFile(h5, "spin_model", {"expansion": args.expansion}, log=logging.info).finished()
+        if key in done:
+            logging.info("this run is already in %s (/points/%s); nothing to do", h5, done[key])
+            return 0
+    try:
         res = run(doc, args.expansion, args.max_order, T, device=args.device, point_group=args.point_group,
                   workers=args.workers, threads=args.threads, euler_terms=args.euler_terms,
                   wynn_cycles=args.wynn_cycles, resum_min_order=args.resum_min_order,
                   enumerate_only=args.enumerate_only, log=lambda s: logging.info(s))
     except RefusedModel as exc:
+        logging.error("refused: %s", exc)
         print(f"qed-nlce: refused: {exc}", file=sys.stderr)
         return 2
     res["model"]["file"] = os.path.abspath(args.model)
-    write_outputs(res, args.base_dir)
-    logging.info("wrote %s", args.base_dir)
+    write_outputs(res, base, key, arg_d, log=logging.info)
+    logging.info("wrote %s", h5)
     return 0

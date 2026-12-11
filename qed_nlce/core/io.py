@@ -6,16 +6,17 @@ samples). All path-walking, log setup, and HDF5 fallback logic is
 funnelled through here so individual ``Pipeline`` / ``Geometry``
 implementations don't reinvent the wheel.
 
-Layout convention (used by every driver):
+Layout of a run's temporary folder (the output folder holds only nlce.h5 and nlce.log;
+see qed_nlce/results.py and qed_nlce/core/workflow.py):
 
-    <base_dir>/
-    ├── clusters_order_<N>/                # generated cluster .dat files
+    <tmp>/
+    ├── clusters_<k>/clusters_order_<N>/   # generated cluster .dat files (stored once in nlce.h5)
     │   └── cluster_info_order_<N>/
-    ├── hamiltonians_order_<N>/            # `*_site_info.dat`, `*_inter_all.dat`, ...
-    │   └── cluster_<id>_order_<order>/
-    ├── ed_results_order_<N>/              # per-cluster ED outputs
-    │   └── cluster_<id>_order_<order>/output/ed_results.h5
-    └── nlc_results_order_<N>/             # post-NLCE summation outputs
+    └── point_<row>/
+        ├── hamiltonians/                  # `*_site_info.dat`, `*_inter_all.dat`, ...
+        │   └── cluster_<id>_order_<order>/
+        └── ed_results/                    # per-cluster ED outputs
+            └── cluster_<id>_order_<order>/output/ed_results.h5
 """
 
 from __future__ import annotations

@@ -631,6 +631,49 @@ def write_outputs(nlc: NLCExpansion, results: dict, output_dir: str, plot: bool 
             print(f"Plotting skipped: {exc}")
 
 
+def summarize(cluster_dir, eigenvalue_dir, *, temp_min=1e-4, temp_max=1.0, temp_bins=200,
+              resummation_method="auto", euler_terms=3, wynn_cycles=2, resum_min_order=1, trust_tol=0.01,
+              order_cutoff=None, SI_units=False, energy_unit="dimensionless", observables=(),
+              measure_spin=False, fix_negative_cv=False):
+    """The pyrochlore NLCE sum of one run's clusters: (NLCExpansion, results dict). Used in-process by the
+    ``qed-nlce`` workflow and by :func:`main`."""
+    nlc = NLCExpansion(cluster_dir, eigenvalue_dir, temp_min, temp_max, temp_bins, measure_spin, SI_units,
+                       energy_unit=energy_unit, observables=list(observables))
+    nlc.euler_terms = euler_terms
+    nlc.wynn_cycles = wynn_cycles
+    nlc.resum_min_order = resum_min_order
+    nlc.trust_tol = trust_tol
+    results = nlc.run(resummation_method=resummation_method, order_cutoff=order_cutoff,
+                      fix_negative_cv=fix_negative_cv)
+    for prop, t_star in results["trusted_T"].items():
+        print(f"  {prop}: trusted for T >= {t_star:.4g}" if t_star is not None
+              else f"  {prop}: NO trusted window at {nlc.trust_tol:.0%}")
+    return nlc, results
+
+
+def result_tree(nlc: NLCExpansion, results: dict) -> dict:
+    """The arrays of one point for ``nlce.h5`` (layout: :mod:`qed_nlce.results`)."""
+    tree = {"T": np.asarray(nlc.temp_values, dtype=float),
+            "_attrs": {"kernel": "pyrochlore", "euler_terms": int(nlc.euler_terms),
+                       "wynn_cycles": int(nlc.wynn_cycles), "resum_min_order": int(nlc.resum_min_order),
+                       "trust_tol": float(nlc.trust_tol)}}
+    if results.get("orders") is not None:
+        tree["orders"] = np.asarray(results["orders"], dtype=int)
+    for prop in nlc.properties:
+        if prop not in results:
+            continue
+        g = {"value": results[prop]}
+        for src, dst in (("partial", "partial"), ("euler", "euler"), ("wynn", "wynn"), ("stderr", "stderr"),
+                         ("partial_stderr", "partial_stderr")):
+            if f"{prop}_{src}" in results:
+                g[dst] = results[f"{prop}_{src}"]
+        t_star = results.get("trusted_T", {}).get(prop)
+        g["_attrs"] = {"method": results.get("method", {}).get(prop, "none"),
+                       "trusted_T_min": float(t_star) if t_star is not None else float("nan")}
+        tree[prop] = g
+    return tree
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="NLCE summation (pyrochlore kernel)")
     parser.add_argument("--cluster_dir", required=True)
@@ -666,20 +709,14 @@ def main(argv=None):
     parser.add_argument("--fix_negative_cv", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    nlc = NLCExpansion(args.cluster_dir, args.eigenvalue_dir, args.temp_min, args.temp_max,
-                       args.temp_bins, args.measure_spin, args.SI_units,
-                       energy_unit=args.energy_unit,
-                       observables=[x.strip() for x in args.observables.split(",") if x.strip()])
-    nlc.euler_terms = args.euler_terms
-    nlc.wynn_cycles = args.wynn_cycles
-    nlc.resum_min_order = args.resum_min_order
-    nlc.trust_tol = args.trust_tol
     method = "euler" if (args.euler_resum and args.resummation_method == "auto") else args.resummation_method
-    results = nlc.run(resummation_method=method, order_cutoff=args.order_cutoff,
-                      fix_negative_cv=args.fix_negative_cv)
-    for prop, t_star in results["trusted_T"].items():
-        print(f"  {prop}: trusted for T >= {t_star:.4g}" if t_star is not None
-              else f"  {prop}: NO trusted window at {nlc.trust_tol:.0%}")
+    nlc, results = summarize(
+        args.cluster_dir, args.eigenvalue_dir, temp_min=args.temp_min, temp_max=args.temp_max,
+        temp_bins=args.temp_bins, resummation_method=method, euler_terms=args.euler_terms,
+        wynn_cycles=args.wynn_cycles, resum_min_order=args.resum_min_order, trust_tol=args.trust_tol,
+        order_cutoff=args.order_cutoff, SI_units=args.SI_units, energy_unit=args.energy_unit,
+        observables=[x.strip() for x in args.observables.split(",") if x.strip()],
+        measure_spin=args.measure_spin, fix_negative_cv=args.fix_negative_cv)
     write_outputs(nlc, results, args.output_dir, plot=args.plot)
     print(f"NLC calculation completed! Results saved to {args.output_dir}")
     return 0

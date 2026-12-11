@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Audit exact-tier NLCE results for the F6 dense-assembly corruption.
 
+It reads the per-cluster files of an OLD run tree (before the one-file output: ``ed_results_order_*/`` and
+``hamiltonians_order_*/``). Runs made since keep those files only in a temporary folder that is removed at the
+end; the exposure window below predates them.
+
 F6 (fixed in QED feat/clique-budget, Jul 2026): a COLD operator's first
 SoA term commit raced across the OMP team inside
 ``Operator::try_build_dense_columns`` and dropped terms from the

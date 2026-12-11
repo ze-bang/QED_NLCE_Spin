@@ -249,8 +249,12 @@ def test_every_can_is_a_successful_order_2_run(name, expansion, capsys, tmp_path
     out = tmp_path / "run"
     assert nlce_main(["--model", path, "--expansion", exp, "--max_order", "2", "--temp_bins", "4",
                       "--base_dir", str(out)]) == 0
-    res = json.loads((out / "nlce_spin_model.json").read_text())
-    assert len(res["clusters"]) == th["cost"]["clusters"]
-    assert max(c["n_sites"] for c in res["clusters"]) == th["cost"]["largest_cluster_sites"]
-    assert res["model"]["model_hash_default_cluster"] == ans["model_hash"]
-    assert all(len(v) == 4 for v in res["partial_sums"]["specific_heat"])
+    import qed_nlce
+    run = qed_nlce.load(out)
+    (p,) = run.points
+    clusters = json.loads(run.clusters[p["cluster_set"]]["files"]["clusters.json"])
+    info = json.loads(p["attrs"]["run_info"])
+    assert len(clusters) == th["cost"]["clusters"]
+    assert max(c["n_sites"] for c in clusters) == th["cost"]["largest_cluster_sites"]
+    assert info["model"]["model_hash_default_cluster"] == ans["model_hash"]
+    assert all(len(v) == 4 for v in p["specific_heat"]["partial"])

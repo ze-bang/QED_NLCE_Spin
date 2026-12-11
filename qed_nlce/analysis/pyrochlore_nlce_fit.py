@@ -76,6 +76,8 @@ import logging
 import os
 import shutil
 import subprocess
+
+from qed_nlce.analysis._nlce_out import read_point
 import sys
 import tempfile
 import time
@@ -322,12 +324,11 @@ class PyrochloreNLCERunner:
             logging.error("NLCE run timed out (>2 h): %s", " ".join(cmd[:8]))
             return None
 
-        # Cluster generation is NOT skipped on later calls: the workflow's generation marker
-        # reuses the cluster set while the Hamiltonian's deduplication requirement is unchanged
-        # and regenerates it (seconds) when it changes -- e.g. a zero-field dataset followed by
-        # an in-field one, which needs sublattice-coloured clusters.
+        # Every call adds one point to this worker's nlce.h5. The workflow stores each cluster set
+        # (one per deduplication requirement: e.g. zero field vs in field) there once and restores it
+        # on later calls instead of enumerating again.
 
-        result = self._read_result()
+        result = self._read_result(cmd)
         if result is None:
             return None
 
@@ -355,8 +356,6 @@ class PyrochloreNLCERunner:
             f"--temp_bins={self.temp_bins}",
             "--thermo",
         ]
-        if self.skip_cluster_gen:
-            cmd.append("--skip_cluster_gen")
         if self.SI_units:
             cmd.append("--SI_units")
         if self.parallel:
@@ -371,20 +370,14 @@ class PyrochloreNLCERunner:
         cmd.extend(self.extra_flags)
         return cmd
 
-    def _read_result(self) -> Optional[dict]:
-        """Read the NLCE summation output from disk."""
-        nlc_dir = os.path.join(
-            self._active_base, f"nlc_results_order_{self.max_order}"
-        )
-        cv_file = os.path.join(nlc_dir, "nlc_specific_heat.txt")
-        if not os.path.isfile(cv_file):
-            logging.error("NLCE specific heat file not found: %s", cv_file)
-            return None
+    def _read_result(self, cmd: list) -> Optional[dict]:
+        """The point ``cmd`` computed, from this worker's nlce.h5."""
         try:
-            data = np.loadtxt(cv_file)
-            T, Cv = data[:, 0], data[:, 1]
+            p = read_point(self._active_base, cmd)
+            T = np.asarray(p["T"])
+            Cv = np.asarray(p["specific_heat"]["value"])
         except Exception as e:
-            logging.error("Failed to load %s: %s", cv_file, e)
+            logging.error("No NLCE result in %s/nlce.h5 for this call: %s", self._active_base, e)
             return None
 
         # Filter isolated Wynn epsilon spikes. The epsilon algorithm can produce
@@ -408,14 +401,8 @@ class PyrochloreNLCERunner:
 
         result = {"T": T, "Cv": Cv}
 
-        # Try loading entropy
-        s_file = os.path.join(nlc_dir, "nlc_entropy.txt")
-        if os.path.isfile(s_file):
-            try:
-                sdata = np.loadtxt(s_file)
-                result["S"] = sdata[:, 1]
-            except Exception:
-                pass
+        if "entropy" in p:
+            result["S"] = np.asarray(p["entropy"]["value"])
 
         return result
 

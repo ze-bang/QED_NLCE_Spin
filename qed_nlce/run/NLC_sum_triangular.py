@@ -20,7 +20,6 @@ import re
 from collections import defaultdict
 from scipy.optimize import curve_fit
 import argparse
-import matplotlib.pyplot as plt
 
 try:
     import h5py
@@ -1181,7 +1180,10 @@ class NLCExpansionTriangular:
             np.savetxt(output_file, data, header=header, comments='# ')
     
     def plot_results(self, results, output_dir, max_order):
-        """Plot NLCE results."""
+        """Plot NLCE results (the kernel's own script only; ``qed-nlce`` runs write no plots)."""
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
         os.makedirs(output_dir, exist_ok=True)
         
         # Temperatures are already in Kelvin
@@ -1245,6 +1247,107 @@ class NLCExpansionTriangular:
         print(f"Plot saved to {os.path.join(output_dir, 'nlc_results.png')}")
 
 
+_RESUM_ALIAS = {
+    'direct': 'none',
+    'auto': 'euler',
+    'shanks': 'wynn',
+    'theta': 'brezinski',
+    'robust': 'wynn',
+}
+
+
+def summarize(cluster_dir, eigenvalue_dir, *, temp_min=0.01, temp_max=10.0, temp_bins=100,
+              temp_points_file=None, max_order=None, measure_spin=False, SI_units=False,
+              energy_unit='dimensionless', resummation='none'):
+    """The triangular NLCE sum of one run's clusters: (NLCExpansionTriangular, results dict, max_order, method).
+    Used in-process by the ``qed-nlce`` workflow and by :func:`main`."""
+    print("="*80)
+    print("NLCE Summation for Triangular Lattice")
+    print("="*80)
+
+    print(f"\nAll quantities in Kelvin (eigenvalues and temperatures must be in K)")
+
+    if SI_units:
+        print(f"SI units enabled: C, S in J/(mol·K), E in J/mol")
+
+    # Load explicit temperature points if provided
+    temp_points = None
+    if temp_points_file:
+        temp_points = np.loadtxt(temp_points_file)
+        print(f"Using {len(temp_points)} explicit temperature points from {temp_points_file}")
+
+    # Initialize calculator
+    if temp_points is not None:
+        nlc = NLCExpansionTriangular(
+            cluster_dir=cluster_dir,
+            eigenvalue_dir=eigenvalue_dir,
+            measure_spin=measure_spin,
+            SI_units=SI_units,
+            temp_points=temp_points,
+            energy_unit=energy_unit
+        )
+    else:
+        nlc = NLCExpansionTriangular(
+            cluster_dir=cluster_dir,
+            eigenvalue_dir=eigenvalue_dir,
+            temp_min=temp_min,
+            temp_max=temp_max,
+            num_temps=temp_bins,
+            measure_spin=measure_spin,
+            SI_units=SI_units,
+            energy_unit=energy_unit
+        )
+
+    # Read data
+    print("\nReading cluster information...")
+    nlc.read_clusters()
+    print(f"Found {len(nlc.clusters)} clusters")
+
+    print("\nReading eigenvalues...")
+    nlc.read_eigenvalues()
+
+    print("\nReading subcluster information...")
+    nlc.read_subcluster_info()
+
+    # Calculate weights
+    print("\nCalculating NLCE weights...")
+    nlc.calculate_weights()
+    print(f"Valid weights calculated for {len(nlc.valid_weights)} clusters")
+
+    # Determine max order
+    if max_order is None:
+        max_order = max(nlc.clusters[cid]['order'] for cid in nlc.valid_weights)
+
+    # Perform summation
+    print(f"\nPerforming NLCE summation up to order {max_order}...")
+    # Cross-pipeline alias normalisation: map names that other kernels
+    # expose (e.g. 'direct', 'shanks', 'theta', 'robust', 'auto') onto
+    # this kernel's native vocabulary.
+    resum = _RESUM_ALIAS.get(resummation, resummation)
+    if resum != resummation:
+        print(f"Note: --resummation={resummation} mapped to '{resum}' "
+              f"in the NLC_sum_triangular kernel.")
+    if resum != 'none':
+        print(f"Using {resum} resummation")
+        results = nlc.perform_resummed_summation(max_order, method=resum)
+    else:
+        results = nlc.perform_summation(max_order)
+    return nlc, results, max_order, resum
+
+
+def result_tree(nlc, results, method):
+    """The arrays of one point for ``nlce.h5`` (layout: :mod:`qed_nlce.results`)."""
+    n = len(nlc.partial_sums['energy'])
+    tree = {"T": np.asarray(nlc.temp_values, dtype=float), "orders": np.arange(n, dtype=int),
+            "_attrs": {"kernel": "triangular"}}
+    for prop in ('energy', 'specific_heat', 'entropy'):
+        tree[prop] = {"value": np.asarray(results[prop]), "partial": np.asarray(nlc.partial_sums[prop]),
+                      "_attrs": {"method": method}}
+    if 'specific_heat_direct' in results:
+        tree['specific_heat']['direct'] = np.asarray(results['specific_heat_direct'])
+    return tree
+
+
 def main():
     parser = argparse.ArgumentParser(description='NLCE summation for triangular lattice')
     parser.add_argument('--cluster_dir', type=str, required=True, 
@@ -1288,87 +1391,13 @@ def main():
                             'robust==wynn, auto==euler.')
     
     args = parser.parse_args()
-    
-    print("="*80)
-    print("NLCE Summation for Triangular Lattice")
-    print("="*80)
-    
-    print(f"\nAll quantities in Kelvin (eigenvalues and temperatures must be in K)")
-    
-    if args.SI_units:
-        print(f"SI units enabled: C, S in J/(mol·K), E in J/mol")
-    
-    # Load explicit temperature points if provided
-    temp_points = None
-    if args.temp_points_file:
-        temp_points = np.loadtxt(args.temp_points_file)
-        print(f"Using {len(temp_points)} explicit temperature points from {args.temp_points_file}")
-    
-    # Initialize calculator
-    if temp_points is not None:
-        nlc = NLCExpansionTriangular(
-            cluster_dir=args.cluster_dir,
-            eigenvalue_dir=args.eigenvalue_dir,
-            measure_spin=args.measure_spin,
-            SI_units=args.SI_units,
-            temp_points=temp_points,
-            energy_unit=args.energy_unit
-        )
-    else:
-        nlc = NLCExpansionTriangular(
-            cluster_dir=args.cluster_dir,
-            eigenvalue_dir=args.eigenvalue_dir,
-            temp_min=args.temp_min,
-            temp_max=args.temp_max,
-            num_temps=args.temp_bins,
-            measure_spin=args.measure_spin,
-            SI_units=args.SI_units,
-            energy_unit=args.energy_unit
-        )
-    
-    # Read data
-    print("\nReading cluster information...")
-    nlc.read_clusters()
-    print(f"Found {len(nlc.clusters)} clusters")
-    
-    print("\nReading eigenvalues...")
-    nlc.read_eigenvalues()
-    
-    print("\nReading subcluster information...")
-    nlc.read_subcluster_info()
-    
-    # Calculate weights
-    print("\nCalculating NLCE weights...")
-    nlc.calculate_weights()
-    print(f"Valid weights calculated for {len(nlc.valid_weights)} clusters")
-    
-    # Determine max order
-    max_order = args.max_order
-    if max_order is None:
-        max_order = max(nlc.clusters[cid]['order'] for cid in nlc.valid_weights)
-    
-    # Perform summation
-    print(f"\nPerforming NLCE summation up to order {max_order}...")
-    # Cross-pipeline alias normalisation: map names that other kernels
-    # expose (e.g. 'direct', 'shanks', 'theta', 'robust', 'auto') onto
-    # this kernel's native vocabulary.
-    _RESUM_ALIAS = {
-        'direct': 'none',
-        'auto': 'euler',
-        'shanks': 'wynn',
-        'theta': 'brezinski',
-        'robust': 'wynn',
-    }
-    resum = _RESUM_ALIAS.get(args.resummation, args.resummation)
-    if resum != args.resummation:
-        print(f"Note: --resummation={args.resummation} mapped to '{resum}' "
-              f"in the NLC_sum_triangular kernel.")
-    if resum != 'none':
-        print(f"Using {resum} resummation")
-        results = nlc.perform_resummed_summation(max_order, method=resum)
-    else:
-        results = nlc.perform_summation(max_order)
-    
+
+    nlc, results, max_order, _ = summarize(
+        args.cluster_dir, args.eigenvalue_dir, temp_min=args.temp_min, temp_max=args.temp_max,
+        temp_bins=args.temp_bins, temp_points_file=args.temp_points_file, max_order=args.max_order,
+        measure_spin=args.measure_spin, SI_units=args.SI_units, energy_unit=args.energy_unit,
+        resummation=args.resummation)
+
     # Save results
     print("\nSaving results...")
     nlc.save_results(results, args.output_dir, max_order)
