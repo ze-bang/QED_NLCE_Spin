@@ -147,10 +147,6 @@ class Pyrochlore(Geometry):
             help="Do not merge clusters related by sublattice permutations that are symmetries of "
                  "the Hamiltonian (larger cluster set, same result).",
         )
-        g.add_argument(
-            "--visualize_clusters", action="store_true",
-            help="Render a PNG per cluster during generation (slow at high order).",
-        )
 
     def finalize_args(self, args: argparse.Namespace) -> None:
         # Canonical observable list ('bond_classes' expanded, validated) shared by the ED and
@@ -237,8 +233,6 @@ class Pyrochlore(Geometry):
             f"--max_order={order}",
             f"--output_dir={cluster_dir}",
         ]
-        if getattr(args, "visualize_clusters", False):
-            cmd.append("--visualize")
         if mode == "colored":
             cmd.append("--color_sublattice")
             if perms:
