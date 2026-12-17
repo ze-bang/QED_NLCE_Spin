@@ -1,4 +1,5 @@
-"""Read the point a ``qed-nlce`` command line computed from its ``nlce.h5`` (for the fit drivers).
+"""Shared by the fit drivers: read the point a ``qed-nlce`` command line computed from its ``nlce.h5``, and
+refuse an ED method that ``qed-nlce`` would not use.
 
 The fit drivers run ``qed-nlce`` as a subprocess, one parameter point per call, into one output folder, so its
 ``nlce.h5`` collects every point a fit evaluated and later calls reuse the stored cluster list. This finds the
@@ -10,7 +11,16 @@ import numpy as np
 
 from ..results import load_point
 
-__all__ = ["command_options", "read_point", "read_curve"]
+__all__ = ["command_options", "read_point", "read_curve", "require_full_ed"]
+
+
+def require_full_ed(method, option: str) -> None:
+    """Raise ValueError unless ``method`` is FULL. ``qed-nlce`` diagonalizes every cluster in full whatever its
+    ``--method`` says (the value only enters the cache and point keys), so any other method would be replaced
+    without a word."""
+    if str(method).upper() != "FULL":
+        raise ValueError(f"refused: {option} {method!r}: every qed-nlce run diagonalizes each cluster in full "
+                         "(there is no other solver), so this method would not be used; give FULL or leave it out")
 
 
 def command_options(cmd) -> dict:

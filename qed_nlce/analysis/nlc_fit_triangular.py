@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 import os
 import sys
 import subprocess
-from qed_nlce.analysis._nlce_out import read_curve
+from qed_nlce.analysis._nlce_out import read_curve, require_full_ed
 import logging
 import json
 import tempfile
@@ -328,6 +328,7 @@ def run_nlce_triangular(params, fixed_params, exp_temp, work_dir, h_field=None, 
     # Build NLCE command for triangular lattice
     script_dir = os.path.dirname(os.path.abspath(__file__))
     nlce_script = os.path.join(script_dir, '..', 'run', 'nlce_triangular.py')
+    require_full_ed(fixed_params.get("ed_method", "FULL"), "ed_method")
     
     cmd = [
         sys.executable,
@@ -957,9 +958,8 @@ def main():
     parser.add_argument('--method', type=str, default='multi_start',
                        choices=['multi_start', 'differential_evolution',
                                 'dual_annealing', 'bayesian'])
-    parser.add_argument('--ed_method', type=str, default='FULL',
-                       help='ED solver method passed to the NLCE runner '
-                            '(FULL, FULL_GPU, SCALAPACK_MIXED, etc. Default: FULL)')
+    parser.add_argument('--ed_method', type=str, default='FULL', choices=['FULL'],
+                       help='Only FULL: every NLCE run diagonalizes each cluster in full (any other method is refused)')
     parser.add_argument('--resummation', type=str, default='euler',
                        choices=['none', 'euler', 'wynn', 'wynn_multi',
                                 'brezinski', 'aitken', 'pade'],

@@ -9,14 +9,13 @@ to experimental specific heat data using various optimization methods.
 import os
 import sys
 import subprocess
-from qed_nlce.analysis._nlce_out import read_curve
+from qed_nlce.analysis._nlce_out import read_curve, require_full_ed
 import argparse
 import logging
 import tempfile
 import shutil
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from multiprocessing import Pool
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -147,39 +146,24 @@ def apply_gaussian_broadening(temp, spec_heat, sigma, broadening_type='linear'):
     
     return broadened_spec_heat
 
-def _run_single_nlce(args):
-    """Helper function to run a single NLCE instance for multiprocessing."""
-    run_idx, n_runs, cmd, work_dir, fixed_params = args
-    
-    run_work_dir = os.path.join(work_dir, f'run_{run_idx}')
-    os.makedirs(run_work_dir, exist_ok=True)
-    
-    # Each run_<i> folder holds one nlce.h5 that collects every point this run index evaluates.
-    cmd_updated = cmd + ['--base_dir', run_work_dir]
-    
-    try:
-        if n_runs > 1:
-            logging.info(f"Starting NLCE run {run_idx+1}/{n_runs}")
-        
-        # logging.info(f"Command: {' '.join(cmd_updated)}")
-        # Set deterministic disorder seed and mode for this run
-        env = os.environ.copy()
-        base_seed = int(fixed_params.get("disorder_seed_base", 123456))
-        env['NLC_DISORDER_SEED'] = str(base_seed + run_idx)
-        env['NLC_DISORDER_MODE'] = 'prefix'
-        subprocess.run(cmd_updated, check=True, capture_output=True, env=env)
-        
-        try:
-            return read_curve(run_work_dir, cmd_updated, "specific_heat")
-        except (OSError, KeyError) as e:
-            logging.error(f"No result in {run_work_dir}/nlce.h5 for run {run_idx+1}: {e}")
-            return None, None
-        
-    except subprocess.CalledProcessError as e:
-        logging.error(f"Error running NLCE (run {run_idx+1}): {e}")
-        logging.error(f"Stdout: {e.stdout.decode('utf-8')}")
-        logging.error(f"Stderr: {e.stderr.decode('utf-8')}")
-        return None, None
+# Options of the random-transverse-field fit. The fitted field never reached the NLCE runs (their command lines
+# carried no field option, and the seed variables the fit set were read by nothing), so a fit changed nothing with
+# them; num_workers only sized the pool of its repeated runs. Any of them is refused. A disorder-averaged random
+# transverse field is a qed-nlce run with --rtf_dist and --rtf_width (docs/USAGE.md).
+RANDOM_FIELD_KEYS = ("fit_random_transverse_field", "initial_random_transverse_field",
+                     "random_transverse_field_bound_min", "random_transverse_field_bound_max",
+                     "random_field_n_runs", "disorder_seed_base", "num_workers")
+
+
+def refuse_unhonoured(fixed_params):
+    """Raise ValueError for a setting the NLCE runs would not apply: a random-field key or an ED method but FULL."""
+    given = [k for k in RANDOM_FIELD_KEYS if fixed_params.get(k) is not None and fixed_params.get(k) is not False]
+    if given:
+        raise ValueError(f"refused: {', '.join(given)}: the random transverse field this fit varied never reached "
+                         "the NLCE runs, so it changed nothing; for a disorder-averaged random transverse field run "
+                         "qed-nlce with --rtf_dist and --rtf_width (docs/USAGE.md)")
+    require_full_ed(fixed_params.get("ED_method", "FULL"), "ED_method")
+
 
 MU_B_K = 0.05788381806 / 0.08617333262   # mu_B / k_B = 0.6717 K/T
 
@@ -210,62 +194,29 @@ def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=
         temp_min = temp_range['temp_min'] if temp_range and 'temp_min' in temp_range else fixed_params["temp_min"]
         temp_max = temp_range['temp_max'] if temp_range and 'temp_max' in temp_range else fixed_params["temp_max"]
         
-        # Determine number of runs for averaging (only when fitting random transverse field)
-        fit_random_transverse_field = fixed_params.get("fit_random_transverse_field", False)
-        # Get random_transverse_field parameter from params if present
-        if fit_random_transverse_field:
-            # The index depends on whether broadening is fitted
-            n_datasets = fixed_params.get("n_datasets", 1)
-            idx = 3 + n_datasets if fixed_params.get("fit_broadening", False) else 3
-            random_transverse_field = params[idx] if len(params) > idx else 0.0
-        else:
-            random_transverse_field = 0.0
-        n_runs = fixed_params.get("random_field_n_runs", 10) if fit_random_transverse_field and random_transverse_field > 0 else 1
-
         # Base command for nlce.py
         script_dir = os.path.dirname(os.path.abspath(__file__))
         nlce_script = os.path.join(script_dir, '..', 'run', 'nlce.py')
         cluster_gen_script = os.path.join(script_dir, '..', 'prep', 'generate_pyrochlore_clusters.py')
         
-        if fixed_params["ED_method"] == 'FULL' or fixed_params["ED_method"] == 'OSS':
-            cmd = [
-                'python3', 
-                nlce_script,
-                '--max_order', str(fixed_params["max_order"]),
-                '--Jxx', f'{Jxx:.12f}',
-                '--Jyy', f'{Jyy:.12f}',
-                '--Jzz', f'{Jzz:.12f}',
-                '--h', f'{h_value:.12f}',
-                '--ed_executable', str(fixed_params["ED_path"]),
-                '--field_dir', f'{sym_field_dir[0]:.12f}', f'{sym_field_dir[1]:.12f}', f'{sym_field_dir[2]:.12f}',
-                '--temp_min', f'{temp_min:.8f}',
-                '--temp_max', f'{temp_max:.8f}',
-                '--temp_bins', str(fixed_params["temp_bins"]),
-                '--thermo',
-                '--SI_units'
-            ]
-            
-            # Only add symmetrization if not fitting random transverse field
-            if not fixed_params.get("fit_random_transverse_field", False):
-                cmd.append('--symmetrized')
-        elif fixed_params["ED_method"] == 'mTPQ':
-            cmd = [
-                'python3', 
-                nlce_script,
-                '--max_order', str(fixed_params["max_order"]),
-                '--Jxx', str(Jxx),
-                '--Jyy', str(Jyy),
-                '--Jzz', str(Jzz),
-                '--h', str(h_value),
-                '--ed_executable', str(fixed_params["ED_path"]),
-                '--field_dir', str(sym_field_dir[0]), str(sym_field_dir[1]), str(sym_field_dir[2]),
-                '--temp_min', str(temp_min),
-                '--temp_max', str(temp_max),
-                '--temp_bins', str(fixed_params["temp_bins"]),
-                '--thermo',
-                '--SI_units',
-                '--method=mTPQ'
-            ]
+        refuse_unhonoured(fixed_params)
+        cmd = [
+            'python3', 
+            nlce_script,
+            '--max_order', str(fixed_params["max_order"]),
+            '--Jxx', f'{Jxx:.12f}',
+            '--Jyy', f'{Jyy:.12f}',
+            '--Jzz', f'{Jzz:.12f}',
+            '--h', f'{h_value:.12f}',
+            '--ed_executable', str(fixed_params["ED_path"]),
+            '--field_dir', f'{sym_field_dir[0]:.12f}', f'{sym_field_dir[1]:.12f}', f'{sym_field_dir[2]:.12f}',
+            '--temp_min', f'{temp_min:.8f}',
+            '--temp_max', f'{temp_max:.8f}',
+            '--temp_bins', str(fixed_params["temp_bins"]),
+            '--thermo',
+            '--SI_units',
+            '--symmetrized'
+        ]
 
         # The workflow enumerates the cluster set the Hamiltonian needs (sublattice colours for a
         # field or Jpmpm != 0, merged by its exact symmetries) once per signature and stores it in
@@ -274,52 +225,23 @@ def run_nlce(params, fixed_params, exp_temp, work_dir, h_field=None, temp_range=
         # files persist, so there is nothing to remove or reuse between calls (the eigenvalue cache and
         # the cluster list stored in nlce.h5 are reused automatically).
 
-        if n_runs > 1:
-            num_workers = fixed_params.get("num_workers", os.cpu_count())
-            logging.info(f"Running {n_runs} NLCE instances in parallel with {num_workers} workers (symmetry field_dir: {sym_field_dir})")
-            pool_args = [(i, n_runs, cmd, work_dir, fixed_params) for i in range(n_runs)]
-            with Pool(processes=num_workers) as pool:
-                results = pool.map(_run_single_nlce, pool_args)
-            calc_temp_list = [res[0] for res in results if res[0] is not None]
-            calc_spec_heat_list = [res[1] for res in results if res[1] is not None]
-        else:
-            logging.info(f"Running NLCE with Jxx={Jxx}, Jyy={Jyy}, Jzz={Jzz}, h={h_value}, field_dir={sym_field_dir}")
-            cmd.extend(['--base_dir', work_dir])
+        logging.info(f"Running NLCE with Jxx={Jxx}, Jyy={Jyy}, Jzz={Jzz}, h={h_value}, field_dir={sym_field_dir}")
+        cmd.extend(['--base_dir', work_dir])
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
             try:
-                env = os.environ.copy()
-                base_seed = int(fixed_params.get("disorder_seed_base", 123456))
-                env['NLC_DISORDER_SEED'] = str(base_seed)
-                env['NLC_DISORDER_MODE'] = 'prefix'
-                subprocess.run(cmd, check=True, capture_output=True, env=env)
-                try:
-                    calc_T, calc_C = read_curve(work_dir, cmd, "specific_heat")
-                except (OSError, KeyError) as e:
-                    logging.error(f"No result in {work_dir}/nlce.h5: {e}")
-                    continue
-                calc_temp_list = [calc_T]
-                calc_spec_heat_list = [calc_C]
-            except subprocess.CalledProcessError as e:
-                logging.error(f"Error running NLCE: {e}")
-                logging.error(f"Stdout: {e.stdout.decode('utf-8')}")
-                logging.error(f"Stderr: {e.stderr.decode('utf-8')}")
-                logging.info("NLCE calculation failed")
+                calc_T, calc_C = read_curve(work_dir, cmd, "specific_heat")
+            except (OSError, KeyError) as e:
+                logging.error(f"No result in {work_dir}/nlce.h5: {e}")
                 continue
-                
-        # Average over n_runs for this field_dir
-        if len(calc_spec_heat_list) == 0:
-            logging.error(f"All NLCE runs failed for field_dir {sym_field_dir}")
+        except subprocess.CalledProcessError as e:
+            logging.error(f"Error running NLCE: {e}")
+            logging.error(f"Stdout: {e.stdout.decode('utf-8')}")
+            logging.error(f"Stderr: {e.stderr.decode('utf-8')}")
+            logging.info("NLCE calculation failed")
             continue
-        elif len(calc_spec_heat_list) == 1:
-            all_calc_temp.append(calc_temp_list[0])
-            all_calc_spec_heat.append(calc_spec_heat_list[0])
-        else:
-            final_calc_temp = calc_temp_list[0]
-            averaged_spec_heat = np.zeros_like(calc_spec_heat_list[0])
-            for spec_heat in calc_spec_heat_list:
-                averaged_spec_heat += spec_heat
-            averaged_spec_heat /= len(calc_spec_heat_list)
-            all_calc_temp.append(final_calc_temp)
-            all_calc_spec_heat.append(averaged_spec_heat)
+        all_calc_temp.append(calc_T)
+        all_calc_spec_heat.append(calc_C)
             
     # Now average over all symmetry-equivalent field directions
     if len(all_calc_spec_heat) == 0:
@@ -382,17 +304,9 @@ def calc_chi_squared(params, fixed_params, exp_datasets, work_dir):
     
     # Extract g_renorm parameter if fitting
     fit_g_renorm = fixed_params.get("fit_g_renorm", False)
-    fit_random_transverse_field = fixed_params.get("fit_random_transverse_field", False)
     
     if fit_g_renorm:
-        if fit_broadening and fit_random_transverse_field:
-            g_renorm_idx = 3 + n_datasets + 1
-        elif fit_broadening:
-            g_renorm_idx = 3 + n_datasets
-        elif fit_random_transverse_field:
-            g_renorm_idx = 3 + 1
-        else:
-            g_renorm_idx = 3
+        g_renorm_idx = 3 + n_datasets if fit_broadening else 3
         g_renorm = params[g_renorm_idx] if len(params) > g_renorm_idx else 1.0
     else:
         g_renorm = 1.0
@@ -553,11 +467,6 @@ def calc_chi_squared(params, fixed_params, exp_datasets, work_dir):
     if fit_broadening and len(params) > 3:
         sigma_str = ", ".join([f"σ{i+1}={s:.4f}" for i, s in enumerate(sigmas)])
         param_str += f", {sigma_str}"
-    if fit_random_transverse_field:
-        # Get the correct index for random transverse field
-        random_field_idx = 3 + n_datasets if fit_broadening else 3
-        if len(params) > random_field_idx:
-            param_str += f", random_field_strength={params[random_field_idx]:.4f}"
     if fit_g_renorm:
         param_str += f", g_renorm={g_renorm:.4f}"
 
@@ -1280,19 +1189,14 @@ def main():
     parser.add_argument('--initial_Jzz', type=float, default=1.0, help='Initial guess for Jzz coupling')
     parser.add_argument('--initial_sigma', type=float, default=0.1, help='Initial guess for Gaussian broadening width')
     parser.add_argument('--initial_g_renorm', type=float, default=1.0, help='Initial guess for g-factor renormalization')
-    parser.add_argument('--initial_random_transverse_field', type=float, default=0.0, help='Initial guess for random transverse field')
     parser.add_argument('--bound_min', type=float, default=-6.0, help='Lower bound for J parameters')
     parser.add_argument('--bound_max', type=float, default=6.0, help='Upper bound for J parameters')
     parser.add_argument('--sigma_bound_min', type=float, default=0.0, help='Lower bound for sigma parameters')
     parser.add_argument('--sigma_bound_max', type=float, default=10.0, help='Upper bound for sigma parameters')
     parser.add_argument('--g_renorm_bound_min', type=float, default=0.8, help='Lower bound for g_renorm parameter')
     parser.add_argument('--g_renorm_bound_max', type=float, default=1.2, help='Upper bound for g_renorm parameter')
-    parser.add_argument('--random_transverse_field_bound_min', type=float, default=0.0, help='Lower bound for random transverse field parameter')
-    parser.add_argument('--random_transverse_field_bound_max', type=float, default=1.0, help='Upper bound for random transverse field parameter')
     parser.add_argument('--fit_broadening', action='store_true', help='Include Gaussian broadening as fitting parameters')
     parser.add_argument('--fit_g_renorm', action='store_true', help='Include g-factor renormalization as fitting parameter')
-    parser.add_argument('--fit_random_transverse_field', action='store_true', help='Include random transverse field as fitting parameter')
-    parser.add_argument('--random_field_n_runs', type=int, default=10, help='Number of NLCE runs to average when fitting random transverse field')
     
     # NLCE parameters
     parser.add_argument('--max_order', type=int, default=3, help='Maximum order for NLCE calculation')
@@ -1312,8 +1216,6 @@ def main():
                                 'dual_annealing', 'bayesian_gp', 'bayesian_forest', 'adaptive_bayesian',
                                 'multi_fidelity_bayesian', 'Nelder-Mead', 'L-BFGS-B', 'SLSQP', 'COBYLA'],
                         help='Optimization method (auto tries multiple global methods including Bayesian)')
-    parser.add_argument('--num_workers', type=int, default=os.cpu_count(), 
-                        help='Number of parallel workers for random field averaging')
     parser.add_argument('--n_starts', type=int, default=10, help='Number of random starts for multi-start optimization')
     parser.add_argument('--top_m', type=int, default=5, help='Number of top results to display in multi-start optimization')
     parser.add_argument('--randomize', action='store_true', help='Use random sampling instead of Latin Hypercube Sampling for multi-start')
@@ -1322,7 +1224,8 @@ def main():
     parser.add_argument('--n_initial_points', type=int, default=10, help='Number of initial points for Bayesian optimization')
     parser.add_argument('--acq_func', type=str, default='EI', choices=['EI', 'LCB', 'PI'],
                         help='Acquisition function for Bayesian optimization (EI=Expected Improvement, LCB=Lower Confidence Bound, PI=Probability of Improvement)')
-    parser.add_argument('--ED_method', type=str, default='FULL', help='ED method for NLCE')
+    parser.add_argument('--ED_method', type=str, default='FULL', choices=['FULL'],
+                        help='Only FULL: every NLCE run diagonalizes each cluster in full (any other method is refused)')
     parser.add_argument('--max_iter', type=int, default=5000 , help='Maximum number of iterations')
     parser.add_argument('--tolerance', type=float, default=0.01, help='Tolerance for convergence')
     
@@ -1342,8 +1245,8 @@ def main():
                         help='Extra weight factor for points in peak region')
 
     parser.add_argument('--measure_spin', action='store_true', help='Measure spin instead of specific heat')
-    parser.add_argument('--disorder_seed_base', type=int, default=123456,
-                        help='Base seed for deterministic disorder sampling (common random numbers)')
+    for key in RANDOM_FIELD_KEYS:  # refused (refuse_unhonoured); kept so that an old command line gets the reason
+        parser.add_argument('--' + key, nargs='?', const=True, default=None, help=argparse.SUPPRESS)
 
     args = parser.parse_args()
     if not args.exp_config and not args.exp_data:
@@ -1385,13 +1288,10 @@ def main():
         "ED_path": args.ed_executable,
         "fit_broadening": args.fit_broadening,
         "fit_g_renorm": args.fit_g_renorm,
-        "fit_random_transverse_field": args.fit_random_transverse_field,
-        "random_field_n_runs": args.random_field_n_runs,
-        "num_workers": args.num_workers,
         "enable_peak_weighting": args.enable_peak_weighting,
         "peak_width_factor": args.peak_width_factor,
         "peak_weight_factor": args.peak_weight_factor,
-        "disorder_seed_base": args.disorder_seed_base
+        **{key: getattr(args, key) for key in RANDOM_FIELD_KEYS}
     }
 
     try:
@@ -1422,7 +1322,11 @@ def main():
                 'weight': 1.0
             }]
             logging.info(f"Loaded {len(exp_temp)} data points")
-        
+        try:
+            refuse_unhonoured(fixed_params)  # command line and the config's global_params
+        except ValueError as e:
+            parser.error(str(e))
+
         # Filter experimental data based on temperature range for all datasets
         filtered_datasets = []
         for dataset in exp_datasets:
@@ -1461,10 +1365,6 @@ def main():
         if args.fit_broadening:
             initial_params.extend([args.initial_sigma] * len(exp_datasets))
         
-        # Add random transverse field parameter if fitting
-        if args.fit_random_transverse_field:
-            initial_params.append(args.initial_random_transverse_field)
-        
         # Add g_renorm parameter if fitting
         if args.fit_g_renorm:
             initial_params.append(args.initial_g_renorm)
@@ -1478,10 +1378,6 @@ def main():
         if args.fit_broadening:
             bounds.extend([(args.sigma_bound_min, args.sigma_bound_max)])
             bounds.extend([(args.sigma_bound_min/2, args.sigma_bound_max/2)] * (len(exp_datasets)-1))
-
-        # Add random transverse field bounds if fitting
-        if args.fit_random_transverse_field:
-            bounds.append((args.random_transverse_field_bound_min, args.random_transverse_field_bound_max))
 
         # Add g_renorm bounds if fitting
         if args.fit_g_renorm:
@@ -1509,19 +1405,8 @@ def main():
             if args.fit_broadening and len(initial_params) > 3:
                 sigma_str = ", ".join([f"σ{i+1}={initial_params[3+i]:.4f}" for i in range(len(exp_datasets))])
                 logging.info(f"Initial broadening parameters: {sigma_str}")
-            if args.fit_random_transverse_field:
-                random_field_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
-                if len(initial_params) > random_field_idx:
-                    logging.info(f"Initial random transverse field parameter: {initial_params[random_field_idx]:.4f}")
             if args.fit_g_renorm:
-                if args.fit_broadening and args.fit_random_transverse_field:
-                    g_renorm_idx = 3 + len(exp_datasets) + 1
-                elif args.fit_broadening:
-                    g_renorm_idx = 3 + len(exp_datasets)
-                elif args.fit_random_transverse_field:
-                    g_renorm_idx = 3 + 1
-                else:
-                    g_renorm_idx = 3
+                g_renorm_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
                 if len(initial_params) > g_renorm_idx:
                     logging.info(f"Initial g_renorm parameter: {initial_params[g_renorm_idx]:.4f}")
             logging.info(f"Initial chi-squared: {initial_chi_squared:.4f}")
@@ -1592,19 +1477,8 @@ def main():
         if args.fit_broadening and len(best_params) > 3:
             sigma_str = ", ".join([f"σ{i+1}={best_params[3+i]:.4f}" for i in range(len(exp_datasets))])
             logging.info(f"Best broadening parameters: {sigma_str}")
-        if args.fit_random_transverse_field:
-            random_field_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
-            if len(best_params) > random_field_idx:
-                logging.info(f"Best random transverse field parameter: {best_params[random_field_idx]:.4f}")
         if args.fit_g_renorm:
-            if args.fit_broadening and args.fit_random_transverse_field:
-                g_renorm_idx = 3 + len(exp_datasets) + 1
-            elif args.fit_broadening:
-                g_renorm_idx = 3 + len(exp_datasets)
-            elif args.fit_random_transverse_field:
-                g_renorm_idx = 3 + 1
-            else:
-                g_renorm_idx = 3
+            g_renorm_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
             if len(best_params) > g_renorm_idx:
                 logging.info(f"Best g_renorm parameter: {best_params[g_renorm_idx]:.4f}")
         logging.info(f"Final chi-squared: {result.fun:.4f}")
@@ -1641,19 +1515,8 @@ def main():
             if args.fit_broadening and len(best_params) > 3:
                 for i in range(len(exp_datasets)):
                     f.write(f"sigma_{i+1} = {best_params[3+i]:.8f}\n")
-            if args.fit_random_transverse_field:
-                random_field_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
-                if len(best_params) > random_field_idx:
-                    f.write(f"random_transverse_field = {best_params[random_field_idx]:.8f}\n")
             if args.fit_g_renorm:
-                if args.fit_broadening and args.fit_random_transverse_field:
-                    g_renorm_idx = 3 + len(exp_datasets) + 1
-                elif args.fit_broadening:
-                    g_renorm_idx = 3 + len(exp_datasets)
-                elif args.fit_random_transverse_field:
-                    g_renorm_idx = 3 + 1
-                else:
-                    g_renorm_idx = 3
+                g_renorm_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
                 if len(best_params) > g_renorm_idx:
                     f.write(f"g_renorm = {best_params[g_renorm_idx]:.8f}\n")
         
@@ -1689,22 +1552,9 @@ def main():
                 broadening_params[f'sigma_{i+1}'] = float(best_params[3+i])
             results_dict['broadening_parameters'] = broadening_params
         
-        # Add random transverse field parameter if it was fitted
-        if args.fit_random_transverse_field:
-            random_field_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
-            if len(best_params) > random_field_idx:
-                results_dict['random_transverse_field'] = float(best_params[random_field_idx])
-        
         # Add g_renorm parameter if it was fitted
         if args.fit_g_renorm:
-            if args.fit_broadening and args.fit_random_transverse_field:
-                g_renorm_idx = 3 + len(exp_datasets) + 1
-            elif args.fit_broadening:
-                g_renorm_idx = 3 + len(exp_datasets)
-            elif args.fit_random_transverse_field:
-                g_renorm_idx = 3 + 1
-            else:
-                g_renorm_idx = 3
+            g_renorm_idx = 3 + (len(exp_datasets) if args.fit_broadening else 0)
             if len(best_params) > g_renorm_idx:
                 results_dict['g_renorm'] = float(best_params[g_renorm_idx])
         
