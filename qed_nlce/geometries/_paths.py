@@ -14,10 +14,6 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # qed_nlce/
 NLCE_DIR = os.path.dirname(_THIS_DIR)
-# workflows/
-WORKFLOWS_DIR = os.path.dirname(NLCE_DIR)
-# repo root (exact_diagonalization_cpp/)
-REPO_ROOT = os.path.dirname(WORKFLOWS_DIR)
 
 
 # ---- prep/ scripts (cluster generators) ----
