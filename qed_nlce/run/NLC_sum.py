@@ -440,7 +440,7 @@ class NLCExpansion:
     trust_tol = 0.01
     linear_errors = False       # set by calculate_weights (disorder averages present)
 
-    def sum_nlc(self, resummation_method="euler", order_cutoff=None, fix_negative_cv=False):
+    def sum_nlc(self, resummation_method="euler", order_cutoff=None):
         method = _RESUM_ALIAS.get(resummation_method, resummation_method)
         if method in ("shanks", "aitken"):
             method, cycles = "wynn", 1
@@ -523,12 +523,9 @@ class NLCExpansion:
             if neg.size:
                 print(f"WARNING: negative specific heat at {neg.size} temperatures "
                       f"[{neg.min():.4e}, {neg.max():.4e}]: the expansion is not converged there.")
-                if fix_negative_cv:
-                    print("         --fix_negative_cv is no longer applied (it replaced data by a "
-                          "derivative of a non-converged energy); use the trusted-T window instead.")
         return results
 
-    def run(self, resummation_method="euler", order_cutoff=None, fix_negative_cv=False):
+    def run(self, resummation_method="euler", order_cutoff=None):
         print("Reading cluster information...")
         self.read_clusters()
         print("Reading ED results...")
@@ -537,7 +534,7 @@ class NLCExpansion:
         self.read_subcluster_info()
         self.calculate_weights()
         print("Performing NLC summation...")
-        return self.sum_nlc(resummation_method, order_cutoff, fix_negative_cv)
+        return self.sum_nlc(resummation_method, order_cutoff)
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -623,7 +620,7 @@ def write_outputs(nlc: NLCExpansion, results: dict, output_dir: str, plot: bool 
 def summarize(cluster_dir, eigenvalue_dir, *, temp_min=1e-4, temp_max=1.0, temp_bins=200,
               resummation_method="auto", euler_terms=3, wynn_cycles=2, resum_min_order=1, trust_tol=0.01,
               order_cutoff=None, SI_units=False, energy_unit="dimensionless", observables=(),
-              measure_spin=False, fix_negative_cv=False):
+              measure_spin=False):
     """The pyrochlore NLCE sum of one run's clusters: (NLCExpansion, results dict). Used in-process by the
     ``qed-nlce`` workflow and by :func:`main`."""
     nlc = NLCExpansion(cluster_dir, eigenvalue_dir, temp_min, temp_max, temp_bins, measure_spin, SI_units,
@@ -632,8 +629,7 @@ def summarize(cluster_dir, eigenvalue_dir, *, temp_min=1e-4, temp_max=1.0, temp_
     nlc.wynn_cycles = wynn_cycles
     nlc.resum_min_order = resum_min_order
     nlc.trust_tol = trust_tol
-    results = nlc.run(resummation_method=resummation_method, order_cutoff=order_cutoff,
-                      fix_negative_cv=fix_negative_cv)
+    results = nlc.run(resummation_method=resummation_method, order_cutoff=order_cutoff)
     for prop, t_star in results["trusted_T"].items():
         print(f"  {prop}: trusted for T >= {t_star:.4g}" if t_star is not None
               else f"  {prop}: NO trusted window at {nlc.trust_tol:.0%}")
@@ -673,7 +669,6 @@ def main(argv=None):
                                  "theta", "robust", "wynn_multi", "brezinski", "entropy_derived"],
                         help="Curve written to nlc_<prop>.txt (auto: Euler with >= 4 orders in the sequence, else the bare sum). Euler, Wynn and the "
                              "bare partial sums are always written as well.")
-    parser.add_argument("--euler_resum", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--euler_terms", type=int, default=3,
                         help="Euler transform acts on the last N orders (default 3)")
     parser.add_argument("--wynn_cycles", type=int, default=2,
@@ -692,20 +687,14 @@ def main(argv=None):
     parser.add_argument("--temp_bins", type=int, default=200)
     parser.add_argument("--observables", type=str, default="",
                         help="Comma-separated observables to sum (need per-cluster data from ED)")
-    parser.add_argument("--measure_spin", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--compare_methods", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--save_comparison", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--fix_negative_cv", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    method = "euler" if (args.euler_resum and args.resummation_method == "auto") else args.resummation_method
     nlc, results = summarize(
         args.cluster_dir, args.eigenvalue_dir, temp_min=args.temp_min, temp_max=args.temp_max,
-        temp_bins=args.temp_bins, resummation_method=method, euler_terms=args.euler_terms,
+        temp_bins=args.temp_bins, resummation_method=args.resummation_method, euler_terms=args.euler_terms,
         wynn_cycles=args.wynn_cycles, resum_min_order=args.resum_min_order, trust_tol=args.trust_tol,
         order_cutoff=args.order_cutoff, SI_units=args.SI_units, energy_unit=args.energy_unit,
-        observables=[x.strip() for x in args.observables.split(",") if x.strip()],
-        measure_spin=args.measure_spin, fix_negative_cv=args.fix_negative_cv)
+        observables=[x.strip() for x in args.observables.split(",") if x.strip()])
     write_outputs(nlc, results, args.output_dir, plot=args.plot)
     print(f"NLC calculation completed! Results saved to {args.output_dir}")
     return 0
