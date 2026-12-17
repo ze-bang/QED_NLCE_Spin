@@ -24,7 +24,7 @@ gives the same uniforms at every parameter point (field, couplings, width): curv
 different points share their realizations, and their differences are smooth.
 
 The disorder average of a cluster's extensive thermodynamics (E, C, S, F) and observables is the
-mean over ``samples`` independent realizations, each solved exactly by T2; its standard error
+mean over ``samples`` independent realizations, each solved exactly by qed; its standard error
 (sample standard deviation / sqrt(samples)) is stored beside it. The NLCE subtraction then acts
 on the averages, which is exact in the limit of many samples because the disorder is independent
 from site to site. Different clusters use independent streams (seeded by the base seed, the

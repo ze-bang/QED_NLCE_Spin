@@ -2,7 +2,7 @@
 
 ``dense.solve_spectrum`` (Sz / Sz-parity / spatial-abelian / spin-flip /
 time-reversal blocked full spectra in numpy/scipy) and the ``symmetry``
-utilities it rests on were the original QED_NLCE production engine; the
+utilities it rests on were the original production engine of this package; the
 runtime now goes entirely through the ``qed`` C++ library
 (:mod:`qed_nlce.ed.engine`), and these modules remain solely so the
 parity suite can pin that engine against an independent implementation

@@ -54,9 +54,9 @@ qed-nlce = "qed_nlce.cli:main"
 qed-nlce-convergence-report = "qed_nlce.analysis.convergence_report:main"
 
 [project.urls]
-Homepage = "https://github.com/ze-bang/QED_NLCE"
-Source = "https://github.com/ze-bang/QED_NLCE"
-"Bug Tracker" = "https://github.com/ze-bang/QED_NLCE/issues"
+Homepage = "https://github.com/ze-bang/QED_NLCE_Spin"
+Source = "https://github.com/ze-bang/QED_NLCE_Spin"
+"Bug Tracker" = "https://github.com/ze-bang/QED_NLCE_Spin/issues"
 "QED toolkit" = "https://github.com/ze-bang/QED_Spin"
 
 [tool.setuptools.packages.find]

@@ -99,8 +99,8 @@ class Pyrochlore(Geometry):
             "--dipole_octupole", action="store_true",
             help="Use the dipole-octupole (Kramers) bond structure: drop the "
                  "non-Kramers gamma_ij phase from the J^{+-+-} term, leaving a "
-                 "uniform real XYZ model. Required for Ce2Zr2O7 / Ce2Hf2O7; the "
-                 "default (non-Kramers, gamma_ij) is wrong for those materials.",
+                 "uniform real XYZ model. Required for dipole-octupole doublets "
+                 "(e.g. Ce2Zr2O7); the default (non-Kramers, gamma_ij) is wrong for them.",
         )
         g.add_argument(
             "--observables", type=str, default="",

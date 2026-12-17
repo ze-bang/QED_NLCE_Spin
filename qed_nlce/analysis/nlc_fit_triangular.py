@@ -943,9 +943,9 @@ def main():
     
     # Anisotropic g-tensor for Zeeman coupling
     parser.add_argument('--g_ab', type=float, default=2.0,
-                       help='In-plane g-factor (default: 2.0; NdMgAl11O19 magnetization: 1.54)')
+                       help='In-plane g-factor (default: 2.0)')
     parser.add_argument('--g_c', type=float, default=2.0,
-                       help='Out-of-plane g-factor (default: 2.0; NdMgAl11O19 magnetization: 3.75)')
+                       help='Out-of-plane g-factor (default: 2.0)')
     
     # SI units (default: True for comparison with experimental data)
     parser.add_argument('--SI_units', action='store_true', default=True,

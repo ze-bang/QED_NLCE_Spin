@@ -4,7 +4,7 @@ The canonical entry point. Selects one Geometry (``--geometry``) and the pipelin
 pair injects its own parameter flags into the parser, then NLCEWorkflow runs every parameter point.
 
 Output: the folder ``--base_dir`` receives exactly two files, ``nlce.h5`` (every point's temperature grid, partial
-sums and resummed curves, the run arguments, the cluster list once, the T3 commit and the QED_Spin build) and
+sums and resummed curves, the run arguments, the cluster list once, this package's commit and the QED_Spin build) and
 ``nlce.log``. Read the results with ``qed_nlce.load(path)``. Intermediate files go to a temporary folder that is
 removed at the end (kept when a point fails, and named in the log).
 

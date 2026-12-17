@@ -118,7 +118,7 @@ def assert_qed_available() -> None:
         from qed import _core  # noqa: F401
     except ImportError as exc:
         raise ImportError(
-            "The 'qed' C++ package is required for the QED_NLCE exact-ED "
+            "The 'qed' C++ package is required for the qed_nlce exact-ED "
             "backend (qed_nlce.ed.engine / qed_nlce.ed.oftlm). Install it "
             "(see the sibling QED_Spin repo) before running any pipeline -- "
             "failing now rather than after cluster work has already run. "

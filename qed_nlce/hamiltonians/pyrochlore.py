@@ -43,7 +43,7 @@ When the cluster lists its tetrahedra, the bonds are the six pairs of every tetr
 "every pair of cluster sites at nearest-neighbour distance": the latter adds bonds of tetrahedra
 outside the cluster (around hexagonal rings, from order 5) and breaks the linked-cluster property.
 
-For dipole-octupole Kramers doublets (Ce2Zr2O7, Ce2Hf2O7) pass ``dipole_octupole=True``: no bond
+For dipole-octupole Kramers doublets (e.g. Ce2Zr2O7) pass ``dipole_octupole=True``: no bond
 phase (g_ab = 1), a uniform real XYZ model.
 """
 

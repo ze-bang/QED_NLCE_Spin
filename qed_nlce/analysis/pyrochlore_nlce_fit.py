@@ -50,7 +50,7 @@ Basic fit (specific heat)::
         --exp_Cv  data/Cv_zero_field.txt \\
         --model qsi \\
         --max_order 8 \\
-        --base_dir /scratch/nlce_work \\
+        --base_dir nlce_work \\
         --output_dir fit_results_qsi \\
         --workers 8
 
@@ -62,7 +62,7 @@ Multi-observable fit (Cv at several fields)::
         --max_order 8 \\
         --bernu \\
         --E0_per_site -0.39 \\
-        --base_dir /scratch/nlce_work \\
+        --base_dir nlce_work \\
         --output_dir fit_results_qsi \\
         --workers 16
 """

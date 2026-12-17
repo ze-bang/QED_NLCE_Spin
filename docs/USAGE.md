@@ -1,4 +1,4 @@
-# QED_NLCE — Usage Guide
+# QED_NLCE_Spin — Usage Guide
 
 A practical guide to running the self-contained, symmetry-adapted full
 dense exact-diagonalization NLCE workflow.
@@ -84,7 +84,7 @@ errors (`/eigendata` attribute `method = DISORDER_AVG`). The summation propagate
 (every partial sum is a fixed linear combination of the cluster averages): in `nlce.h5` each
 property gets `stderr` (of the resummed curve) and `partial_stderr` (of every order). Cost:
 `samples` dense solves of dimension `2^N` per cluster; order 4 (13 sites) is the practical limit.
-Measured on 16 cores (AMD EPYC Turin, T2 with AOCL), per realization of one 13-site cluster: ~1 min
+Measured on 16 cores (AMD EPYC Turin, QED_Spin with AOCL), per realization of one 13-site cluster: ~1 min
 with `fixed` phase and no observables, ~1.5 min with seven observables, 5-7 min with `random`
 phase (complex matrices). Clusters of up to 10 sites take about a second or less. Because every
 cluster draws its own realizations, the subtraction adds up the sampling noise of all of them:

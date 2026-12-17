@@ -1,6 +1,6 @@
 # Measurements behind docs/audit_2026-11.md
 
-Run with the `qed` engine importable (e.g. on Fir after `source ~/nlce_audit/env.sh`).
+Run with the `qed` engine importable (the `qed` Python package and its `_core` on `PYTHONPATH`).
 
 | Script | What it measures |
 | --- | --- |

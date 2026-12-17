@@ -174,7 +174,7 @@ def main(argv=None) -> int:
         ("tri_xxz_field", ["--geometry=triangular_triangle", "--model=xxz_j1j2", "--J1=1.0", "--Jz_ratio=0.7",
                            "--h=0.3"], triangular_document(J1=1.0, Jz_ratio=0.7, h=0.3), "up", a.tri_order, True),
     ]
-    work = Path(os.environ.get("SLURM_TMPDIR") or tempfile.mkdtemp(prefix="t3_any_lattice_"))
+    work = Path(os.environ.get("SLURM_TMPDIR") or tempfile.mkdtemp(prefix="nlce_any_lattice_"))
     log(f"2. same numbers (built-in runs in {work})")
     rep["same_numbers"] = same_numbers(work, cases, T, a.workers)
     save()

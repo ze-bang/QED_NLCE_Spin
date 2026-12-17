@@ -1,10 +1,10 @@
-# QED_NLCE
+# QED_NLCE_Spin
 
 Numerical Linked Cluster Expansion (NLCE) workflows for frustrated quantum
 spin-1/2 models (pyrochlore, triangular), powered by the **QED C++ exact
 diagonalization engine** ([ze-bang/QED_Spin](https://github.com/ze-bang/QED_Spin)).
 
-QED_NLCE owns the NLCE mathematics — cluster generation (via
+QED_NLCE_Spin owns the NLCE mathematics — cluster generation (via
 [`pynauty`](https://github.com/pdobsan/pynauty) canonical certificates),
 embedding multiplicities, subcluster tables, weighted subtraction,
 resummation — and delegates every cluster diagonalization to `qed`.
@@ -12,7 +12,7 @@ resummation — and delegates every cluster diagonalization to `qed`.
 ## Install
 
 ```bash
-pip install git+https://github.com/ze-bang/QED_NLCE.git
+pip install git+https://github.com/ze-bang/QED_NLCE_Spin.git
 # or, from a checkout:
 pip install .
 ```

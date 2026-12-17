@@ -1,4 +1,4 @@
-"""Exact-diagonalization layer for QED_NLCE -- a thin library on the
+"""Exact-diagonalization layer for qed_nlce -- a thin library on the
 ``qed`` C++ package.
 
 The RUNTIME path (see :mod:`qed_nlce.ed.engine`):
