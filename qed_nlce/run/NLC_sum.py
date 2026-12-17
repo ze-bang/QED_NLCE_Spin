@@ -49,7 +49,7 @@ if os.path.abspath(os.path.join(_HERE, "..", "..")) not in sys.path:
     sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 
 from qed_nlce.core.resummation import (euler_sum, partial_sums_from_orders,  # noqa: E402
-                                       resum, wynn_epsilon)
+                                       wynn_epsilon)
 
 R_GAS = 6.02214076e23 * 1.380649e-23          # J / (mol K)
 KB_MEV = 8.617333262e-2                         # meV / K
@@ -433,17 +433,6 @@ class NLCExpansion:
     def partial_sums(self, prop, order_cutoff=None):
         """(orders, S) with S[k] the per-site sum through orders[k]."""
         return partial_sums_from_orders(self.order_contributions(prop, order_cutoff))
-
-    # Back-compatible method names (analysis scripts call these on the kernel object).
-    def euler_resummation(self, partial_sums, l=3):
-        return euler_sum(partial_sums, l)
-
-    def wynn_epsilon(self, sequence, cycles=None):
-        return wynn_epsilon(sequence, cycles)
-
-    def apply_resummation(self, partial_sums, method="euler"):
-        return resum(partial_sums, _RESUM_ALIAS.get(method, method),
-                     euler_terms=self.euler_terms, wynn_cycles=self.wynn_cycles)
 
     euler_terms = 3
     wynn_cycles = 2

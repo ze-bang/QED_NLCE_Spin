@@ -64,11 +64,7 @@ class ClusterSymmetry:
     num_residues: int           # cosets of A in the spatial group, beside A itself
     diagnostics: tuple = ()     # (code, message) pairs from find_symmetries
 
-    # Backward-compatible names used by callers and logs of the previous engine.
-    @property
-    def num_star_perms(self) -> int:
-        return self.num_residues
-
+    # Name used by callers and logs of the previous engine.
     @property
     def time_reversal(self) -> bool:
         return self.real

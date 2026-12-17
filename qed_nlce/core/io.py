@@ -63,10 +63,6 @@ class ClusterEntry:
     order: int
     path: str
 
-    def as_tuple(self) -> tuple[int, int, str]:
-        """Compatibility tuple ``(cluster_id, order, path)`` for legacy callers."""
-        return (self.cluster_id, self.order, self.path)
-
 
 # ---------------------------------------------------------------------------
 # Logging / GPU detection.

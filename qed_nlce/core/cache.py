@@ -414,10 +414,6 @@ class CacheStats:
     stores: int = 0
     errors: int = 0
 
-    def as_dict(self) -> dict:
-        return {"hits": self.hits, "misses": self.misses,
-                "stores": self.stores, "errors": self.errors}
-
 
 class EigenvalueCache:
     """Content-addressed cache of per-cluster ED outputs.

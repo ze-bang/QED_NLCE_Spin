@@ -36,14 +36,6 @@ def _bond_phase(p1, p2):
     return np.exp(1j * phi), phi
 
 
-def _adjacency(cluster: ClusterData) -> dict[int, set]:
-    adj: dict[int, set] = {i: set() for i in range(cluster.n_sites)}
-    for a, b in cluster.edges:
-        adj[a].add(b)
-        adj[b].add(a)
-    return adj
-
-
 # The six next-nearest-neighbour displacement vectors of the triangular
 # lattice, built from the SAME primitives the bond classifier uses. With
 # a1=(1,0), a2=(1/2,sqrt3/2): the NNN shell is +-(a1+a2), +-(2*a1-a2),

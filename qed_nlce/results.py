@@ -39,7 +39,6 @@ import datetime as _dt
 import functools
 import hashlib
 import json
-import math
 import os
 import subprocess
 from pathlib import Path
@@ -419,7 +418,3 @@ def write_cluster_dir(files: Iterable, cluster_info_dir: str) -> None:
             raise ValueError(f"bad stored cluster file name {n!r}")
         with open(os.path.join(cluster_info_dir, n), "w", encoding="utf-8") as fh:
             fh.write(text)
-
-
-def finite_or_none(x):
-    return None if x is None or (isinstance(x, float) and not math.isfinite(x)) else x

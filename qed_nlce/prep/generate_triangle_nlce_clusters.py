@@ -327,16 +327,6 @@ def _tri_shape_key(meta_graph, tri_nodes, L):
     return frozenset((ci - mi, cj - mj) for (ci, cj) in coord.values())
 
 
-def are_physically_isomorphic(triangles, nodes1, nodes2):
-    """
-    Check if two triangle clusters have isomorphic site graphs.
-    
-    This is the CORRECT isomorphism criterion for triangle-based NLCE.
-    Uses nauty canonical certificates for speed.
-    """
-    return _canonical_certificate(triangles, nodes1) == _canonical_certificate(triangles, nodes2)
-
-
 def graph_hash(site_graph):
     """
     Compute a hash for a site graph that's invariant under node relabeling.
