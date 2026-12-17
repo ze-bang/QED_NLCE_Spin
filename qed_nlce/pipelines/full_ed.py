@@ -145,18 +145,6 @@ class FullEDPipeline(Pipeline):
         symm_threshold = getattr(args, "symm_threshold", -1)
         use_symm = (num_sites > symm_threshold) if symm_threshold > 0 else True
         streaming_symmetry = getattr(args, "streaming_symmetry", False)
-        basis_cache_dir = None
-        if streaming_symmetry:
-            import os
-            basis_cache_dir = os.path.join(
-                args.base_dir,
-                f"hamiltonians_order_{args.max_order}",
-                "_unused_placeholder",  # workflow rewrites via ham_subdir
-            )
-            # Real value is computed below when build_ed_command sees ham_subdir;
-            # to keep things simple, we rely on the per-cluster ham_subdir convention
-            # used by NLCEWorkflow + the build_ed_command basis_cache_dir guard.
-            basis_cache_dir = None  # let workflow plumb it in via extra_flags if needed
 
         return EDOptions(
             method=getattr(args, "method", "FULL"),
