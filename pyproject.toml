@@ -51,7 +51,6 @@ addopts = "-m 'not slow'"
 
 [project.scripts]
 qed-nlce = "qed_nlce.cli:main"
-qed-nlce-convergence-report = "qed_nlce.analysis.convergence_report:main"
 
 [project.urls]
 Homepage = "https://github.com/ze-bang/QED_NLCE_Spin"
