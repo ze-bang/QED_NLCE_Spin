@@ -49,14 +49,6 @@ Quick API entry::
     geom = get_geometry("pyrochlore")
     pipe = get_pipeline("ftlm")
     # ... build args via argparse, then NLCEWorkflow(geom, pipe, args).run()
-
-Backward compatibility
-----------------------
-
-The old :mod:`qed_nlce._common` module is preserved as a
-re-export shim of the new modules in :mod:`qed_nlce.core`, so
-external scripts importing ``from qed_nlce._common import ...``
-continue to work.
 """
 
 __version__ = "0.1.0"  # = pyproject.toml (tests/test_support.py checks)
@@ -64,10 +56,7 @@ __version__ = "0.1.0"  # = pyproject.toml (tests/test_support.py checks)
 # core: abstractions + workflow orchestrator + ED bridge
 from . import core  # noqa: F401
 
-# legacy shim — re-exports from .core (kept for downstream callers)
-from . import _common  # noqa: F401
-
-__all__ = ["core", "_common", "support", "load", "load_point", "__version__"]
+__all__ = ["core", "support", "load", "load_point", "__version__"]
 
 from .results import load, load_point  # noqa: E402,F401  (the reader of nlce.h5)
 
