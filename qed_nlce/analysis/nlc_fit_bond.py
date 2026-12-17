@@ -1262,8 +1262,8 @@ def main():
     parser = argparse.ArgumentParser(description='Fit NLCE calculations to experimental specific heat data')
     
     # Input/output parameters
-    parser.add_argument('--exp_data', type=str, default='specific_heat_Pr2Zr2O7.txt',
-                        help='Path to experimental specific heat data (for single file mode)')
+    parser.add_argument('--exp_data', type=str, default=None,
+                        help='Path to experimental specific heat data (single-file mode; give this or --exp_config)')
     parser.add_argument('--exp_config', type=str, default=None,
                         help='Path to JSON config file for multiple experimental datasets')
     parser.add_argument('--output_dir', type=str, default='./fit_results',
@@ -1346,6 +1346,8 @@ def main():
                         help='Base seed for deterministic disorder sampling (common random numbers)')
 
     args = parser.parse_args()
+    if not args.exp_config and not args.exp_data:
+        parser.error('give the experimental data: --exp_data FILE (one specific-heat file) or --exp_config FILE (JSON)')
     
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)

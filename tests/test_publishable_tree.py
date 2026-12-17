@@ -7,7 +7,12 @@ site-specific text, so the next one fails here instead of being published.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+import pytest
+
+from qed_nlce.analysis import nlc_fit_bond
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 THIS_FILE = Path(__file__).resolve().relative_to(REPO_DIR)
@@ -66,3 +71,11 @@ def test_scan_sees_the_kind_it_refuses():
     assert all(SITE_TEXT.search(s) for s in bad)
     assert not any(SITE_TEXT.search(s) for s in good)
 
+
+def test_fit_bond_refuses_a_run_without_data(monkeypatch, capsys):
+    """``nlc_fit_bond.py`` once defaulted ``--exp_data`` to one sample's file name; now the data must be given."""
+    monkeypatch.setattr(sys, "argv", ["nlc_fit_bond.py"])
+    with pytest.raises(SystemExit) as exc:
+        nlc_fit_bond.main()
+    assert exc.value.code == 2
+    assert "--exp_data FILE" in capsys.readouterr().err
