@@ -76,7 +76,7 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--temp_max", type=float, default=None, help="Max temperature")
     g.add_argument("--temp_bins", type=int, default=None, help="Temperature bins")
     g.add_argument("--thermo", action="store_true",
-                   help="Compute per-cluster thermodynamics (auto-on for FTLM)")
+                   help="Compute per-cluster thermodynamics")
 
     # Retired: a run keeps no intermediate files, so there is no step to skip. Still parsed, to refuse
     # them with a reason instead of argparse's "unrecognized arguments".

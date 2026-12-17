@@ -7,7 +7,7 @@ existing in-process ``qed.eigs`` / ``qed.thermal`` backend.
 Usage (HPC job script)::
 
     mpiexec -n $SLURM_NTASKS python -m qed_nlce --geometry pyrochlore \\
-        --pipeline auto --max_order 8 --mpi --base_dir output/pyro_mpi_o8
+        --max_order 8 --mpi --base_dir output/pyro_mpi_o8
 
 The ``--mpi`` flag activates this module. Steps 1, 2, and 4 (cluster
 generation, Hamiltonian prep, NLCE summation) run on rank 0 only.

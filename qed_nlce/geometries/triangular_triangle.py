@@ -7,12 +7,14 @@ slow.
 
 Wraps:
 
-* ``qed_nlce/prep/generate_triangle_nlce_clusters.py``
-* ``python/edlib/helper_cluster_triangular.py``
+* ``qed_nlce/prep/generate_triangle_nlce_clusters.py`` (clusters)
+* ``qed_nlce.hamiltonians.build_triangular_operator`` (cluster Hamiltonians)
 
 The site-based expansion is DELETED (2026-07): triangle-based is the
 only NLCE path on the triangular lattice. Its generator survives as a
-test oracle in ``tests/oracle/site_generator.py``.
+test oracle in ``tests/oracle/site_generator.py`` (it exposed the
+triangle generator's per-bond/per-site normalization bug: the triangle
+sum came out exactly 3x small at the exact high-T limit).
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from . import _paths
 
 
 def _add_triangular_arguments(parser: argparse.ArgumentParser) -> None:
-    """Shared arg group for the two triangular geometries."""
+    """Argument group of the triangular model parameters."""
     g = parser.add_argument_group("triangular model parameters")
     g.add_argument("--J1", type=float, default=1.0,
                    help="Nearest-neighbour exchange (or J for kitaev model)")
@@ -114,21 +116,6 @@ def _precompute_basis_for_cluster(
     time, so there is no separate orbit-basis precompute step.
     """
     return True
-
-
-# RETIRED from the runtime path (2026-07): the triangle-based expansion
-# (`triangular_triangle`, order = #triangles) is the ONLY way NLCE runs on the
-# triangular lattice -- it converges far better on a frustrated lattice, which
-# is the whole point of the triangle expansion.
-#
-# This class is deliberately NOT registered, so it cannot be selected via
-# --geometry, but the module stays importable because:
-#   * triangular_triangle reuses its argument/Hamiltonian/basis helpers, and
-#   * the site-based expansion is an INDEPENDENT correctness oracle -- it is
-#     what exposed the per-bond/per-site normalization bug in the triangle
-#     generator (site passed the exact high-T limit while triangle came out
-#     exactly 3x small). Keep it for that cross-check.
-
 
 
 @register_geometry

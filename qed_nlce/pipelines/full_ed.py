@@ -35,9 +35,11 @@ class FullEDPipeline(Pipeline):
         g.add_argument("--no_scalapack", action="store_true",
                        help=argparse.SUPPRESS)
         g.add_argument("--symmetrized", action="store_true",
-                       help="Use --symmetrized (stronger guarantee than --symm)")
+                       help="Accepted for old command lines; changes no number (the solver always "
+                            "uses the symmetries it finds). Part of the saved point and cache keys")
         g.add_argument("--measure_spin", action="store_true",
-                       help="Forward --measure_spin to ED")
+                       help="Accepted for old command lines; changes no number (no ED tier writes "
+                            "spin expectation values). Part of the saved point key")
         g.add_argument("--SI_units", action="store_true",
                        help="Convert the summed properties to SI units (J/(mol·K) etc.)")
         g.add_argument("--resummation", type=str, default=None,

@@ -1,12 +1,11 @@
 """Pipeline abstraction + registry.
 
-A *Pipeline* describes one ED strategy (full diagonalization,
-Lanczos-boosted eigensolve, FTLM, mTPQ, ...). It owns:
+A *Pipeline* describes one ED strategy. The one bundled today is
+``full_ed`` (every cluster diagonalized through ``qed``; opt-in OFTLM
+tier for clusters above the exact-tier caps). It owns:
 
-  * which ``./ED`` method to invoke per cluster (and any per-cluster
-    auto-promotion rules: e.g. FTLM uses full ED for small clusters);
   * which extra CLI flags it adds to the unified NLCE CLI
-    (``--ftlm_samples``, ``--krylov_dim``, ``--lb_n_eigenvalues``, ...);
+    (``full_ed``: ``--exact_max_block``, ``--oftlm_fallback``, ...);
   * how to translate the user's CLI args + one cluster's site count
     into an :class:`EDOptions`;
   * which NLCE-summation kernel sums the clusters after ED (in-process).
@@ -45,8 +44,8 @@ class Pipeline(ABC):
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Inject pipeline-specific CLI flags. Default: no-op.
 
-        Subclasses override to add ``--ftlm_samples``, ``--krylov_dim``,
-        ``--lb_n_eigenvalues``, etc.
+        Subclasses override to add their own flags (``full_ed``:
+        ``--exact_max_block``, ``--resummation``, ...).
         """
 
     # -- Per-cluster ED config -------------------------------------------

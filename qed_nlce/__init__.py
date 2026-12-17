@@ -18,9 +18,8 @@ Public package layout
     subpackage triggers all geometry registrations.
 
 * :mod:`qed_nlce.pipelines`
-    Concrete ED-strategy implementations: ``full_ed``,
-    ``lanczos_boost``, ``ftlm``. Importing this subpackage triggers
-    all pipeline registrations.
+    Concrete ED-strategy implementations: ``full_ed`` (the only one).
+    Importing this subpackage triggers the pipeline registration.
 
 * :mod:`qed_nlce.cli`
     Unified CLI: ``python -m qed_nlce``. Selects one geometry
@@ -37,8 +36,8 @@ Public package layout
 
 * :mod:`qed_nlce.run`
     NLCE summation kernels (run by ``Pipeline`` implementations) plus
-    the legacy per-lattice driver scripts (now thin shims over the
-    unified CLI).
+    ``nlce.py`` and ``nlce_triangular.py``, the old per-lattice driver
+    names, now thin shims over the unified CLI (the fit drivers run them).
 
 Quick API entry::
 
@@ -47,7 +46,7 @@ Quick API entry::
     )
     from qed_nlce import geometries, pipelines  # trigger registration
     geom = get_geometry("pyrochlore")
-    pipe = get_pipeline("ftlm")
+    pipe = get_pipeline("full_ed")
     # ... build args via argparse, then NLCEWorkflow(geom, pipe, args).run()
 """
 
