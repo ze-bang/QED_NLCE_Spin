@@ -1,0 +1,49 @@
+# Changelog
+
+## Unreleased
+
+Removals: code that could not run, old names and options that changed nothing. No default and no computed number
+changes; files written by earlier versions (`nlce.h5`, old text trees, the eigenvalue cache) are read as before, and
+the point keys of `nlce.h5` are unchanged (every removed `qed-nlce` option is in `results.EXECUTION_ARGS`, which stays).
+
+### Removed modules and documents
+
+| Removed | Why | Instead |
+|---|---|---|
+| `qed_nlce/analysis/resummation_methods_compare.py` | imported `NLC_sum_ftlm`, deleted in 84e4811; could not be imported | `--resummation` of `qed-nlce`; Euler, Wynn and bare partial sums are stored in every `nlce.h5` |
+| `qed_nlce/analysis/compare_nlce_pipelines.py` | printed command lines for scripts deleted in 84e4811 | `README.md`, `docs/USAGE.md` |
+| `qed_nlce/analysis/convergence_report.py` | read `_paths.NLC_SUM_FTLM`, removed in 84e4811; failed at start | the stored Euler, Wynn and bare partial sums in `nlce.h5` (`qed_nlce.load`) |
+| `qed_nlce/analysis/nlc_fit_ftlm.py` | ran `run/nlce_ftlm.py`, deleted in 84e4811 | `analysis/nlc_fit_bond.py`, `analysis/nlc_fit_triangular.py` |
+| `qed_nlce/_common.py` (module `qed_nlce._common`) | re-export shim | import the same names from `qed_nlce.core` |
+| `qed_nlce/README.md` | described the `./ED` binary and removed pipelines | `README.md`, `docs/USAGE.md` |
+
+### Removed console script
+
+| Removed | Instead |
+|---|---|
+| `qed-nlce-convergence-report` | none (it failed at start since 84e4811); see `convergence_report.py` above |
+
+### Removed program options
+
+| Program | Removed options | Instead |
+|---|---|---|
+| `qed-nlce` | `--no_in_process`, `--in_process`, `--auto_in_process` (accepted and ignored: the ED step always runs in-process) | leave them out; a command line with them now stops with "unrecognized arguments" |
+| `qed-nlce --geometry pyrochlore` | `--visualize_clusters` (the pictures were written to the temporary cluster folder, which a run removes) | `python qed_nlce/prep/generate_pyrochlore_clusters.py --max_order N --visualize` |
+| `qed_nlce/prep/generate_pyrochlore_clusters.py` | `--legacy_pbc`, `--lattice_size`, `--no_pbc`, `--ycs_details` (the old periodic-lattice enumeration, for comparisons only) | the infinite-lattice enumeration (the default). The periodic-lattice functions (`create_pyrochlore_lattice`, `generate_clusters`, `identify_subclusters`) stay importable; results made before eaeef15 reproduce from their own commit |
+| `qed_nlce/run/NLC_sum.py` (script) | `--euler_resum` | `--resummation_method euler` |
+| | `--measure_spin`, `--compare_methods`, `--save_comparison`, `--fix_negative_cv` (parsed, changed nothing) | leave them out; for negative C(T) use the trusted-T window the script prints |
+
+### Removed functions, methods and constants
+
+| Removed | Instead |
+|---|---|
+| `qed_nlce.results.finite_or_none` | none (no caller) |
+| `qed_nlce.prep.generate_triangle_nlce_clusters.are_physically_isomorphic` | compare `_canonical_certificate(...)` of the two clusters |
+| `qed_nlce.core.io.ClusterEntry.as_tuple()` | `(entry.cluster_id, entry.order, entry.path)` |
+| property `qed_nlce.ed.engine.ClusterSymmetry.num_star_perms` | `num_residues` |
+| methods `euler_resummation`, `wynn_epsilon`, `apply_resummation` of `qed_nlce.run.NLC_sum.NLCExpansion` | `qed_nlce.core.resummation.euler_sum`, `wynn_epsilon`, `resum`. The triangular kernel's own methods of the same names stay |
+| `qed_nlce.hamiltonians.triangular._adjacency` | none (no caller) |
+| `qed_nlce.core.cache.CacheStats.as_dict()` | `dataclasses.asdict(stats)` |
+| parameter `fix_negative_cv` of `NLC_sum.summarize`, `NLCExpansion.run`, `NLCExpansion.sum_nlc` | leave it out (it only printed a notice) |
+| `qed_nlce.geometries._paths.WORKFLOWS_DIR`, `REPO_ROOT` | none (paths of an old repository layout) |
+| the unused `basis_cache_dir` computation in `FullEDPipeline.make_ed_options` | none (`EDOptions.basis_cache_dir` stays) |
