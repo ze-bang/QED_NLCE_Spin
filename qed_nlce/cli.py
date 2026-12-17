@@ -122,16 +122,10 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
                         "step failed (default: abort before summation so a "
                         "silently-incomplete high-order sum is never trusted)")
 
-    # Back-compat: legacy subprocess-related flags. Silently accepted
-    # but no longer used -- the ED step always runs in-process via
-    # `import qed`.
+    # Back-compat: the legacy subprocess flag --ed_executable (the fit
+    # drivers still pass it). Accepted but not used -- the ED step always
+    # runs in-process via `import qed`.
     g.add_argument("--ed_executable", type=str, default=None,
-                   help=argparse.SUPPRESS)
-    g.add_argument("--no_in_process", action="store_true",
-                   help=argparse.SUPPRESS)
-    g.add_argument("--in_process", action="store_true",
-                   help=argparse.SUPPRESS)
-    g.add_argument("--auto_in_process", action="store_true",
                    help=argparse.SUPPRESS)
 
 
