@@ -86,11 +86,9 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     # Parallelism. Applies to:
     #   * cluster-prep (some geometries),
     #   * basis-precompute (Step 2.5, --streaming-symmetry),
-    #   * ED (Step 3) -- multiprocessing.Pool with `spawn` context so
-    #     each worker boots with a clean OMP/MKL/CUDA state. BLAS/OMP
-    #     thread count per worker is auto-pinned to
-    #     max(1, num_cores // ed_parallel_workers) to avoid
-    #     thread-explosion oversubscription.
+    #   * ED (Step 3) -- spawned workers (core/workers.py spawn_pool), so
+    #     each worker boots with a clean OMP/MKL/CUDA state and starts
+    #     with max(1, num_cores // ed_parallel_workers) BLAS/OMP threads.
     g.add_argument("--parallel", action="store_true",
                    help="Run cluster-prep / basis-precompute / ED in parallel")
     g.add_argument("--num_cores", type=int, default=multiprocessing.cpu_count(),

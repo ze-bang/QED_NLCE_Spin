@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 from abc import ABC, abstractmethod
-from typing import ClassVar, Optional
+from typing import ClassVar
 
 from .ed_runner import EDOptions
 
@@ -88,19 +88,6 @@ class Pipeline(ABC):
         precomputation step (only relevant when ``--streaming-symmetry``
         is on). Default: True iff the user passed ``--streaming-symmetry``."""
         return bool(getattr(args, "streaming_symmetry", False))
-
-    def extra_env(
-        self,
-        args: argparse.Namespace,
-        num_sites: int,
-    ) -> Optional[dict[str, str]]:
-        """Pipeline-specific environment overrides for one ED invocation.
-
-        Default: None. Triangular geometries override this to set
-        ``OMP_NUM_THREADS=1`` for tiny clusters that thrash on
-        many-core machines.
-        """
-        return None
 
 
 def register_pipeline(pipeline_cls: type[Pipeline]) -> type[Pipeline]:

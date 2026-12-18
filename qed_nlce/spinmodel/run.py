@@ -109,11 +109,6 @@ def _cluster_thermo(task):
     return cid, out, info
 
 
-def _init_worker(threads: int):
-    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "FLEXIBLAS_NUM_THREADS"):
-        os.environ[k] = str(threads)
-
-
 def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", point_group: str = "auto",
         workers: int = 1, threads: int | None = None, euler_terms: int = 3, wynn_cycles: int = 2,
         resum_min_order: int | None = None, enumerate_only: bool = False, log=print) -> dict:
@@ -149,11 +144,9 @@ def run(doc: dict, expansion: str, max_order: int, T, *, device: str = "cpu", po
     tasks.sort(key=lambda t: -t[1])
     P, infos = {}, {}
     if workers > 1:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
+        from ..core.workers import spawn_pool
         thr = threads or max(1, (os.cpu_count() or 1) // workers)
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
-                                 initializer=_init_worker, initargs=(thr,)) as ex:
+        with spawn_pool(workers, thr) as ex:
             for cid, out, info in ex.map(_cluster_thermo, tasks):
                 P[cid], infos[cid] = out, info
     else:

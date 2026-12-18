@@ -401,10 +401,15 @@ independent and the cluster sum happens only at the end.
 | `--ed_parallel_workers W` | Workers for the ED step. Threads-per-worker auto-pinned to `max(1, num_cores // W)`. |
 
 ED uses the **`spawn`** start method: each worker boots a fresh
-interpreter and the pool initializer pins
-`OMP_NUM_THREADS = MKL_NUM_THREADS = OPENBLAS_NUM_THREADS =
-max(1, num_cores // W)` before scientific libraries are imported, so
-`W·T` threads never thrash `num_cores`.
+interpreter that starts with
+`OMP_NUM_THREADS = MKL_NUM_THREADS = OPENBLAS_NUM_THREADS = ... =
+max(1, num_cores // W)` in its environment (`qed_nlce.core.workers.spawn_pool`;
+the run sets them in its own environment while the pool is open and
+restores them afterwards), so `W·T` threads never thrash `num_cores`,
+whatever `OMP_NUM_THREADS` the job itself sets. OpenMP and BLAS read
+these variables only when they load, which in a worker happens before
+any of its own code runs; in 1.0.0 and earlier the workers set them too late and
+kept the job's thread count.
 
 ### Rule of thumb
 

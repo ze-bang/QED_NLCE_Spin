@@ -27,7 +27,6 @@ import contextlib
 import io
 import json
 import logging
-import multiprocessing
 import os
 import shutil
 import signal
@@ -49,6 +48,7 @@ from .io import (
 )
 from .mpi_dispatch import mpi_available, scatter_ed_jobs, is_rank_zero, barrier, bcast
 from .pipeline import Pipeline
+from .workers import spawn_pool
 from ..results import (H5_NAME, LOG_NAME, ResultsFile, cluster_dir_files, jsonable, point_key,
                        t3_commit, write_cluster_dir)
 
@@ -109,32 +109,11 @@ class _EDPayload:
     cache_key_extras: dict
 
 
-def _ed_pool_initializer(omp_threads: int) -> None:
-    """Pin BLAS/OMP threading inside each worker.
-
-    Set BEFORE the worker imports ``qed`` / numpy / scipy so MKL,
-    OpenBLAS, and OpenMP all initialise with the correct per-worker
-    thread budget. Avoids the ``num_workers * total_cores`` thread
-    explosion that otherwise destroys parallel scaling.
-    """
-    val = str(max(1, int(omp_threads)))
-    for k in (
-        "OMP_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-        "BLIS_NUM_THREADS",
-        "NUMEXPR_NUM_THREADS",
-        "VECLIB_MAXIMUM_THREADS",
-    ):
-        os.environ[k] = val
-
-
 def _ed_worker(payload: _EDPayload) -> tuple[str, bool, Optional[str]]:
     """Run ED for one cluster in a fresh worker process.
 
-    Each worker imports ``qed`` lazily on first call, by which point
-    the pool initializer has already pinned the BLAS/OMP thread
-    counts. Cache instance is reconstructed locally because pickling
+    The worker started with its thread budget in its environment
+    (:func:`qed_nlce.core.workers.spawn_pool`). Cache instance is reconstructed locally because pickling
     the parent's :class:`EigenvalueCache` is unnecessary (it is just
     constructor args + a stats counter we don't aggregate cross-
     process).
@@ -483,22 +462,13 @@ class NLCEWorkflow:
             for c in clusters
         ]
         if getattr(self.args, "parallel", False):
-            # Spawn + per-worker BLAS/OMP thread budgeting, mirroring the
-            # ED stage. Default-fork Pool would inherit the parent's
-            # OMP_NUM_THREADS in every worker, leading to
-            # num_cores * num_cores threads thrashing the CPU during the
-            # symmetry orbit precompute (which itself calls into qed
-            # internals that link OpenMP/BLAS).
+            # Per-worker BLAS/OMP thread budget, as in the ED stage: the
+            # orbit precompute calls qed internals that use OpenMP/BLAS.
             total_cores = int(getattr(self.args, "num_cores", 1) or 1)
             workers = max(1, min(total_cores, len(tasks)))
             omp_threads = max(1, total_cores // workers)
-            ctx = multiprocessing.get_context("spawn")
-            with ctx.Pool(
-                processes=workers,
-                initializer=_ed_pool_initializer,
-                initargs=(omp_threads,),
-            ) as pool:
-                results = pool.map(_basis_worker, tasks)
+            with spawn_pool(workers, omp_threads) as pool:
+                results = list(pool.map(_basis_worker, tasks))
         else:
             results = [_basis_worker(t) for t in tasks]
         n_ok = sum(results)
@@ -671,25 +641,18 @@ class NLCEWorkflow:
         except ImportError:
             pbar = None
 
-        # ProcessPoolExecutor over a spawn context (fresh OMP/MKL/CUDA
-        # state per worker, workers persist across tasks). Unlike
-        # multiprocessing.Pool, a worker that dies abruptly (native
-        # segfault in the C++ solver, OOM-kill) raises
-        # BrokenProcessPool here instead of hanging imap_unordered
-        # forever -- essential for unattended multi-day runs.
+        # Spawned workers with their thread budget (fresh OMP/MKL/CUDA
+        # state per worker, workers persist across tasks). A worker that
+        # dies abruptly (native segfault in the C++ solver, OOM-kill)
+        # raises BrokenProcessPool here instead of hanging -- essential
+        # for unattended multi-day runs.
         import concurrent.futures as cf
 
-        ctx = multiprocessing.get_context("spawn")
         n_ok = 0
         failed_tags: list[str] = []
         completed_tags: set[str] = set()
         try:
-            with cf.ProcessPoolExecutor(
-                max_workers=ed_workers,
-                mp_context=ctx,
-                initializer=_ed_pool_initializer,
-                initargs=(omp_threads,),
-            ) as pool:
+            with spawn_pool(ed_workers, omp_threads) as pool:
                 fut_to_tag = {
                     pool.submit(_ed_worker, p): p.log_tag for p in payloads
                 }

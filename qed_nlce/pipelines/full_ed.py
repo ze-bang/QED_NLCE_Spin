@@ -14,7 +14,6 @@ Summation kernel (called in-process; the arrays go to ``nlce.h5``):
 from __future__ import annotations
 
 import argparse
-from typing import Optional
 
 from ..core import EDOptions, Pipeline, register_pipeline
 
@@ -192,15 +191,6 @@ class FullEDPipeline(Pipeline):
 
     def needs_thermo(self, args: argparse.Namespace) -> bool:
         return False  # thermo is opt-in via the user --thermo
-
-    def extra_env(self, args, num_sites):
-        # Triangular geometries thrash on small clusters with many threads.
-        if (
-            getattr(args, "geometry", "").startswith("triangular")
-            and num_sites <= 8
-        ):
-            return {"OMP_NUM_THREADS": "1"}
-        return None
 
     # --------------------------------------------------------- summation
 
