@@ -93,14 +93,33 @@ def test_unknown_value_is_refused(geometry, method, monkeypatch, capsys):
     assert "--method" in err and ", ".join(ED_METHODS) in err, err
 
 
-@pytest.mark.parametrize("method", ["FTLM_SZ_DECOMPOSED", "LANCZOS", "FULL_GPU", "mTPQ"])
-def test_unknown_value_is_refused_through_the_triangular_driver(method, monkeypatch, capsys):
-    """run/nlce_triangular.py (which the triangular fit runs by path) forwards --method to qed-nlce."""
+def _driver():
+    return importlib.import_module("qed_nlce.run.nlce_triangular")
+
+
+@pytest.mark.parametrize("method", [m for (g, m) in sorted(KEYS_1_0_0, key=str) if g == "triangular_triangle"])
+def test_triangular_driver_keeps_the_keys(method, tmp_path, monkeypatch):
+    """run/nlce_triangular.py (which the triangular fit runs by path) forwards the command line, --method included."""
     monkeypatch.setattr(sys, "path", list(sys.path))          # the driver puts a folder on sys.path at import
-    driver = importlib.import_module("qed_nlce.run.nlce_triangular")
+    legacy = BASES["triangular_triangle"][2:] + ([] if method is None else ["--method", method])
+    pipeline, args = _parse(_driver()._translate_argv(legacy), monkeypatch)
+    ham = tmp_path / "ham"
+    ham.mkdir()
+    key = EigenvalueCache(str(tmp_path / "cache"), enabled=True).compute_key(
+        "triangular_triangle", str(ham), None, pipeline.make_ed_options(args, 4), num_sites=4)
+    got = (point_key(vars(args)), dataclasses.replace(key, qed_api="pinned").digest(), key.method)
+    assert got == KEYS_1_0_0[("triangular_triangle", method)]
+
+
+@pytest.mark.parametrize("method", UNKNOWN)
+def test_unknown_value_is_refused_through_the_triangular_driver(method, monkeypatch, capsys):
+    """The driver once turned AUTO, KPM_DOS*, FTLM* and LTLM* into pipelines that no longer exist, so those were
+    refused with an error about --pipeline; now every unknown value reaches the --method check."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(cli, "NLCEWorkflow", None)
-    argv = driver._translate_argv(["--max_order", "2", "--J1", "1", "--thermo", "--method", method])
+    argv = _driver()._translate_argv(["--max_order", "2", "--J1", "1", "--thermo", "--method", method])
     with pytest.raises(SystemExit) as exc:
         cli.main(argv)
     assert exc.value.code == 2
-    assert ", ".join(ED_METHODS) in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--method" in err and ", ".join(ED_METHODS) in err, err
