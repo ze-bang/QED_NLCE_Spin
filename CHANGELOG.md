@@ -21,11 +21,16 @@
   job's thread count (`OMP_NUM_THREADS`; every core when it is unset) differs from `max(1, num_cores // workers)`;
   where the two are equal, nothing changes.
 
+### Removed script
+
+| Removed | Why | Instead |
+|---|---|---|
+| `qed_nlce/prep/check_system_feasibility.py` | nothing calls it; it read its options by hand (`--help` raised `ValueError`, misspelt options were dropped silently) | `qed-nlce` checks each cluster's largest symmetry block and Sz sector against `--exact_max_block` and `--exact_max_sector` before it solves it (`qed_nlce.core.dense_ed`); to size a cluster, run it |
+
 ### Changed scripts
 
 | Script | Change |
 |---|---|
-| `qed_nlce/prep/check_system_feasibility.py` | Reads its options with argparse. `--help` prints the usage and exits 0 (it raised `ValueError` before). Wrong input is a usage error (exit 2) instead of being dropped without a word: an unknown option (for example `--fixed_sz`), a `--method` it has no memory model for (before: a 10-vector estimate), a value out of range, and `--n-up`, `--symmetry-factor` or `--krylov-dim` without `--fixed-sz`, `--symmetries` or `--method DAVIDSON`, which they need to count. `--option VALUE` works as well as `--option=VALUE`. Without arguments it exits 2 (before: 1). When the available RAM cannot be read it stops with an error (before: it reported 0 bytes). The docstring, now printed by `--help`, describes how `qed-nlce` routes clusters today. No estimate changes. |
 | `scripts/audit_2026_11/oftlm_vs_exact.py` | Reads its optional ORDER with argparse: `--help` prints the usage (before: `ValueError`, after creating the output folder). |
 
 `tests/test_script_options.py` runs `--help` of every script in `qed_nlce/` and `scripts/` and refuses options read
