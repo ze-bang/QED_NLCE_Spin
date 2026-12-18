@@ -50,7 +50,7 @@ Quick API entry::
     # ... build args via argparse, then NLCEWorkflow(geom, pipe, args).run()
 """
 
-__version__ = "0.1.0"  # = pyproject.toml (tests/test_support.py checks)
+__version__ = "1.0.0"  # = pyproject.toml (tests/test_support.py checks)
 
 # core: abstractions + workflow orchestrator + ED bridge
 from . import core  # noqa: F401

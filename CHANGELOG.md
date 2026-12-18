@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-17)
+
+First numbered release. Version 1.0.0 follows the removals below, which change the interface.
 
 Removals: code that could not run, old names and options that changed nothing. No default and no computed number
 changes; files written by earlier versions (`nlce.h5`, old text trees, the eigenvalue cache) are read as before, and
