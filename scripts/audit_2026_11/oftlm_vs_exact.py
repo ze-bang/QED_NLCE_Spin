@@ -2,12 +2,9 @@
 
 Clusters with N >= N_MIN sites are forced onto OFTLM (oftlm_fallback, tiny cutoff and block cap);
 the partial sums are compared with the all-exact run, order by order."""
-import os, sys, shutil, numpy as np
+import argparse, os, numpy as np
 from qed_nlce.cli import main
 
-order = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-root = os.path.join(os.environ.get("NLCE_AUDIT_DIR", "audit_runs"), "oftlm_o%d" % order)
-os.makedirs(root, exist_ok=True)
 J = ["--Jxx=-0.4", "--Jyy=-1.0", "--Jzz=1.3", "--h=0.8"]
 grid = ["--temp_min=0.1", "--temp_max=50", "--temp_bins=40"]
 
@@ -26,6 +23,11 @@ def run(tag, extra):
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("order", nargs="?", type=int, default=4, help="largest NLCE order (default 4)")
+    order = ap.parse_args().order
+    root = os.path.join(os.environ.get("NLCE_AUDIT_DIR", "audit_runs"), "oftlm_o%d" % order)
+    os.makedirs(root, exist_ok=True)
     T, Cex, _ = run("exact", [])
     force = ["--oftlm_fallback", "--oftlm_cutoff=512", "--exact_max_block=1"]   # N >= 10 -> OFTLM
     for R in (20, 200):

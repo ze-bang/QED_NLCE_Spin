@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
 """
-Check if an ED calculation is feasible on current hardware.
-Estimates memory requirements and provides recommendations.
+Rough memory sizing for exact diagonalization of N spin-1/2 sites, run by hand (qed-nlce does not call it).
 
-IMPORTANT -- relationship to the actual NLCE pipeline router:
-the pipeline (qed_nlce.core.dense_ed.run_ed_in_process) dispatches each
-cluster by raw Hilbert dimension against ``--oftlm_cutoff`` (default
-2^18): below it, EXACT full-spectrum ED via ``qed.spectrum`` with
-abelian + non-abelian symmetry / U(1)-Sz / spin-flip / time-reversal
-reduction; above it, matrix-free stochastic OFTLM. The ``FULL``
-estimate below assumes NO symmetry reduction and is therefore a
-worst-case UPPER BOUND -- symmetric clusters routinely solve with far
-smaller blocks. Do not use this tool to declare an order-7/8 cluster
-infeasible; use it for rough sizing, then trust the per-cluster
-``qed-bridge`` log lines (eigenvalue count + wall time) from a real run.
-Use ``--method OFTLM`` here to size clusters above the cutoff.
+Estimate: D x 16 bytes (one complex double per amplitude) x the number of length-D vectors the method holds at
+once (``--method``); FULL holds the dense matrix instead, D x D x 16 bytes. D, the Hilbert-space dimension, is
+2^N, or C(N, n_up) with ``--fixed-sz``, divided by ``--symmetry-factor`` with ``--symmetries``. It fits on the
+CPU if it is below 0.8 times the available RAM (MemAvailable in /proc/meminfo), and on a GPU if it is below 1.25
+times that GPU's memory (nvidia-smi). Exit status: 0 if it fits on the CPU or on a GPU, 1 if not, 2 for a usage
+error.
+
+How qed-nlce itself decides (qed_nlce.core.dense_ed.run_ed_in_process): every cluster is solved exactly with
+``qed.spectrum``, block by block after reduction by the cluster's spatial symmetries, U(1)-Sz, spin flip and time
+reversal. A cluster with 2^N above ``--oftlm_cutoff`` (default 2^18) is first checked against
+``--exact_max_block`` (largest symmetry block, default 120000) and ``--exact_max_sector`` (largest Sz sector,
+default 800000); if it exceeds them it is still solved exactly, with a warning, unless ``--oftlm_fallback`` is
+given, which sends it to the stochastic OFTLM tier. So FULL here, without symmetry, is a worst-case upper bound:
+the real peak is set by the largest block, often orders of magnitude smaller. Don't use this script to declare an
+order-7/8 cluster infeasible; size a real cluster with a real run. OFTLM sizes the opt-in OFTLM tier (16 exactly
+resolved states + about 12 Lanczos vectors). The other methods are generic working-set models of ED codes;
+qed-nlce runs none of them.
 """
 
+import argparse
 import sys
-import math
 import subprocess
 import os
-from typing import Tuple, Dict
+from typing import Dict
+
+# Every --method value estimate_memory_requirements() has a memory model for; any other is refused.
+METHODS = ("LANCZOS", "LANCZOS_SELECTIVE", "LANCZOS_NO_ORTHO", "FTLM", "LTLM", "FTLM_GPU_FIXED_SZ",
+           "LANCZOS_GPU_FIXED_SZ", "mTPQ", "cTPQ", "mTPQ_GPU", "DAVIDSON", "FULL", "OFTLM")
 
 def binomial(n: int, k: int) -> int:
     """Compute binomial coefficient C(n,k)"""
@@ -36,34 +44,30 @@ def binomial(n: int, k: int) -> int:
     return c
 
 def get_system_memory() -> int:
-    """Get available system RAM in bytes"""
+    """Available system RAM in bytes: MemAvailable of /proc/meminfo, else psutil."""
+    if os.path.exists("/proc/meminfo"):
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024   # the file gives kB
     try:
-        if os.path.exists("/proc/meminfo"):
-            with open("/proc/meminfo", "r") as f:
-                for line in f:
-                    if line.startswith("MemAvailable:"):
-                        # Convert KB to bytes
-                        return int(line.split()[1]) * 1024
-        # Fallback for non-Linux systems
         import psutil
-        return psutil.virtual_memory().available
-    except:
-        return 0
+    except ImportError:
+        raise RuntimeError("cannot tell the available RAM: /proc/meminfo has no MemAvailable line and "
+                           "psutil is not installed (pip install psutil)") from None
+    return psutil.virtual_memory().available
 
 def get_gpu_memory() -> Dict[int, int]:
-    """Get GPU memory for available devices (returns device_id -> memory_bytes)"""
+    """Memory of each GPU in bytes (device id -> bytes); empty when there is no nvidia-smi or no usable GPU."""
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, check=True
         )
-        memories = {}
-        for i, line in enumerate(result.stdout.strip().split("\n")):
-            # Convert MB to bytes
-            memories[i] = int(line) * 1024 * 1024
-        return memories
-    except:
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return {}
+    # nvidia-smi gives MiB
+    return {i: int(mib) * 1024 * 1024 for i, mib in enumerate(result.stdout.split())}
 
 def format_bytes(bytes_val: int) -> str:
     """Format bytes in human-readable form"""
@@ -140,8 +144,7 @@ def estimate_memory_requirements(
         num_exact = 16  # pipeline default (--oftlm_num_exact)
         total_memory = vector_size * (num_exact + 12)
     else:
-        # Conservative estimate
-        total_memory = vector_size * 10
+        raise ValueError(f"unknown method {method!r}: choose one of {', '.join(METHODS)}")
     
     # Check feasibility
     system_memory = get_system_memory()
@@ -158,7 +161,7 @@ def estimate_memory_requirements(
         if not use_fixed_sz:
             recommendation.append("   → Enable Fixed-Sz (--fixed-sz --n-up=N)")
         if not use_symmetries:
-            recommendation.append("   → Consider spatial symmetries (--symmetrized)")
+            recommendation.append("   → Consider spatial symmetries (--symmetries --symmetry-factor=X)")
     
     if vector_size > 20e9:  # > 20 GB per vector
         recommendation.append("⚠️  Large memory per vector")
@@ -245,55 +248,65 @@ def print_analysis(results: Dict):
     
     print("\n" + "="*70 + "\n")
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: check_system_feasibility.py <num_sites> [options]")
-        print("\nOptions:")
-        print("  --fixed-sz              Use Fixed-Sz sector")
-        print("  --n-up=N                Number of up spins (default: num_sites/2)")
-        print("  --symmetries            Use spatial symmetries")
-        print("  --symmetry-factor=X     Expected symmetry reduction factor (default: 10)")
-        print("  --method=METHOD         ED method (default: LANCZOS)")
-        print("  --krylov-dim=K          Krylov dimension (default: 200)")
-        print("\nExamples:")
-        print("  # Check 32 sites with fixed-Sz")
-        print("  python3 check_system_feasibility.py 32 --fixed-sz")
-        print("\n  # Check 32 sites with fixed-Sz and symmetries")
-        print("  python3 check_system_feasibility.py 32 --fixed-sz --symmetries")
-        print("\n  # Check 32 sites with FTLM method")
-        print("  python3 check_system_feasibility.py 32 --fixed-sz --method=FTLM")
-        sys.exit(1)
-    
-    num_sites = int(sys.argv[1])
-    
-    # Parse options
-    use_fixed_sz = "--fixed-sz" in sys.argv
-    use_symmetries = "--symmetries" in sys.argv
-    
-    n_up = None
-    symmetry_factor = 10.0
-    method = "LANCZOS"
-    krylov_dim = 200
-    
-    for arg in sys.argv[2:]:
-        if arg.startswith("--n-up="):
-            n_up = int(arg.split("=")[1])
-        elif arg.startswith("--symmetry-factor="):
-            symmetry_factor = float(arg.split("=")[1])
-        elif arg.startswith("--method="):
-            method = arg.split("=")[1]
-        elif arg.startswith("--krylov-dim="):
-            krylov_dim = int(arg.split("=")[1])
-    
-    # Run analysis
+def parse_args(argv=None) -> argparse.Namespace:
+    """Read the options; wrong input (an unknown option or method, a value out of range, an option that the
+    other options make ineffective) is a usage error, exit status 2."""
+    ap = argparse.ArgumentParser(
+        prog="check_system_feasibility.py",
+        description=__doc__.strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Exit status: 0 if the estimate fits on the CPU or on a GPU, 1 if not, 2 for a usage error.\n\n"
+               "Examples:\n"
+               "  check_system_feasibility.py 32 --fixed-sz                  # 32 sites in the Sz = 0 sector\n"
+               "  check_system_feasibility.py 32 --fixed-sz --symmetries     # ... and a 10-fold symmetry reduction\n"
+               "  check_system_feasibility.py 32 --fixed-sz --method=FTLM    # ... with FTLM's working set")
+    ap.add_argument("num_sites", type=int, help="number of spin-1/2 sites N")
+    ap.add_argument("--fixed-sz", action="store_true",
+                    help="count one Sz sector, C(N, n_up) states, instead of all 2^N")
+    ap.add_argument("--n-up", type=int, default=None, metavar="N_UP",
+                    help="number of up spins in that sector (needs --fixed-sz; default N // 2)")
+    ap.add_argument("--symmetries", action="store_true",
+                    help="divide the dimension by --symmetry-factor")
+    ap.add_argument("--symmetry-factor", type=float, default=None, metavar="X",
+                    help="expected reduction by spatial symmetry, at least 1 (needs --symmetries; default 10)")
+    ap.add_argument("--method", choices=METHODS, default="LANCZOS",
+                    help="whose working set to count (default LANCZOS); FULL and OFTLM are qed-nlce's two tiers, see above")
+    ap.add_argument("--krylov-dim", type=int, default=None, metavar="K",
+                    help="Krylov dimension, at least 1 (only --method DAVIDSON uses it; default 200)")
+    args = ap.parse_args(argv)
+    if args.num_sites < 1:
+        ap.error(f"num_sites must be at least 1, not {args.num_sites}")
+    if args.n_up is not None:
+        if not args.fixed_sz:
+            ap.error("--n-up needs --fixed-sz (without it all 2^N states are counted)")
+        if not 0 <= args.n_up <= args.num_sites:
+            ap.error(f"--n-up must be between 0 and num_sites = {args.num_sites}, not {args.n_up}")
+    if args.symmetry_factor is not None:
+        if not args.symmetries:
+            ap.error("--symmetry-factor needs --symmetries (without it no reduction is applied)")
+        if not args.symmetry_factor >= 1:
+            ap.error(f"--symmetry-factor must be at least 1, not {args.symmetry_factor}")
+    else:
+        args.symmetry_factor = 10.0
+    if args.krylov_dim is not None:
+        if args.method != "DAVIDSON":
+            ap.error(f"--krylov-dim only enters --method DAVIDSON, not --method {args.method}")
+        if args.krylov_dim < 1:
+            ap.error(f"--krylov-dim must be at least 1, not {args.krylov_dim}")
+    else:
+        args.krylov_dim = 200
+    return args
+
+def main(argv=None):
+    args = parse_args(argv)
     results = estimate_memory_requirements(
-        num_sites=num_sites,
-        use_fixed_sz=use_fixed_sz,
-        n_up=n_up,
-        use_symmetries=use_symmetries,
-        symmetry_reduction=symmetry_factor,
-        method=method,
-        krylov_dim=krylov_dim
+        num_sites=args.num_sites,
+        use_fixed_sz=args.fixed_sz,
+        n_up=args.n_up,
+        use_symmetries=args.symmetries,
+        symmetry_reduction=args.symmetry_factor,
+        method=args.method,
+        krylov_dim=args.krylov_dim
     )
     
     print_analysis(results)
