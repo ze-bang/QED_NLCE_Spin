@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed program option
+
+| Program | Option | Change |
+|---|---|---|
+| `qed-nlce` (both geometries; also through `qed_nlce/run/nlce_triangular.py` and the triangular fit) | `--method` | Refuses a value it does not know. It accepts `FULL` (the default) and `FULL_SYMMETRIZED`, in any letter case, the values earlier runs and scripts use; any other value (for example `LANCZOS`, `FTLM`, `mTPQ`, `FULL_GPU`) stops the run with a usage error (exit 2) that names them. Before, any text was accepted and the run went on with full diagonalization. The option still changes no number; an accepted value keeps the `nlce.h5` point key and the eigenvalue cache key it had in 1.0.0 (`tests/test_method_option.py`). It is listed in `--help` now. |
+
 ## 1.0.0 (2026-12-17)
 
 First numbered release. Version 1.0.0 follows the removals below, which change the interface.

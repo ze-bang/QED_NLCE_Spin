@@ -18,6 +18,21 @@ from typing import Optional
 
 from ..core import EDOptions, Pipeline, register_pipeline
 
+# The values of --method that saved nlce.h5 points, eigenvalue cache entries and scripts use. Every one runs the same
+# solver (each cluster is diagonalized in full, in every symmetry block it has): the value changes no number and only
+# enters the saved point key and the eigenvalue cache key.
+ED_METHODS = ("FULL", "FULL_SYMMETRIZED")
+
+
+def ed_method(text: str) -> str:
+    """argparse type of ``--method``: refuse a value that is not in :data:`ED_METHODS` (in any letter case).
+    The text is returned as given, so an accepted value keeps the point key and cache key it had before."""
+    if text.upper() not in ED_METHODS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a method of this code; give one of {', '.join(ED_METHODS)} or leave --method out "
+            "(every run diagonalizes each cluster in full)")
+    return text
+
 
 @register_pipeline
 class FullEDPipeline(Pipeline):
@@ -26,8 +41,10 @@ class FullEDPipeline(Pipeline):
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         g = parser.add_argument_group("full_ed pipeline")
-        g.add_argument("--method", type=str, default="FULL",
-                       help=argparse.SUPPRESS)
+        g.add_argument("--method", type=ed_method, default="FULL",
+                       help="Accepted for old command lines; changes no number (every cluster is diagonalized in "
+                            f"full). One of {', '.join(ED_METHODS)} (default FULL, any letter case); any other "
+                            "value is refused. Part of the saved point and cache keys")
         # Back-compat: legacy ScaLAPACK knobs are no longer used; kept
         # as silent argparse aliases so existing CLI lines do not break.
         g.add_argument("--scalapack_threshold", type=int, default=16,
