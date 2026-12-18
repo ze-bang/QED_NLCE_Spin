@@ -26,7 +26,7 @@ BASES = {
 }
 
 # (point key, cache key digest with qed_api fixed, cache key method) of the command lines above at 1.0.0 (c9767c5),
-# per --method value (None: the option left out). The cache key's qed_api field names the T2 build, so it is fixed
+# per --method value (None: the option left out). The cache key's qed_api field names the QED_Spin build, so it is fixed
 # to "pinned" on both sides.
 KEYS_1_0_0 = {
     ("pyrochlore", None): ("752049c6ded0c474883bbf59", "9d63ff6b7d11a4fad16e21f6260b3a60", "FULL"),
