@@ -152,7 +152,7 @@ and the OFTLM tier are not available on this path yet.
 document itself.
 
 ```json
-{"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.1.0", "commit": "<git commit>",
+{"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.1.1", "commit": "<git commit>",
  "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
  "tasks": {
   "ground_state":   {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},

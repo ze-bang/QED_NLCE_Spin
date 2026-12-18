@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-12-18)
+
+### Fixed
+
+- `qed_nlce/analysis/nlc_convergence.py` failed at import with matplotlib 3.9 and later (`from matplotlib.cm import get_cmap`, removed there; the name was never used). The import is gone; nothing else changes.
+
 ## 1.1.0 (2026-12-18)
 
 No default changes. Unknown `--method` values are refused; one unused script is removed; parallel runs use their stated thread budget, which can move their results in the last bits (below).
