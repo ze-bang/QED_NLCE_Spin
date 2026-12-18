@@ -8,7 +8,7 @@
 The answer is one JSON document of the shared ``support/1`` shape, for the six tasks ``ground_state``,
 ``spectrum``, ``thermodynamics``, ``dynamics``, ``quench`` and ``classical_order``::
 
-    {"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.0.0", "commit": "<git commit>",
+    {"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.1.0", "commit": "<git commit>",
      "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
      "tasks": {"thermodynamics": {"can": true, "engine": "nlce:site",
                                   "cost": {"core_hours": null, "memory_gb": null, "max_order": 4,

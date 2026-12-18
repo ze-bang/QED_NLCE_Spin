@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-18)
+
+No default changes. Unknown `--method` values are refused; one unused script is removed; parallel runs use their stated thread budget, which can move their results in the last bits (below).
 
 ### Changed program option
 
