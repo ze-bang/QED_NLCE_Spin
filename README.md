@@ -37,7 +37,7 @@ qed-nlce --geometry pyrochlore --pipeline full_ed --max_order 5 \
 # a parameter grid is one run: one point per row of a table (columns = model options)
 qed-nlce --geometry pyrochlore --max_order 4 --thermo --points grid.txt --base_dir output/pyro_grid
 
-# any spin-1/2 lattice model from a spin_model/1 lattice-form file (needs the spin_model package)
+# any spin-1/2 lattice model from a spin_model/1 lattice-form file (needs the spin_model package and QED_Spin >= 0.8.0)
 qed-nlce --model square_heisenberg.json --expansion site --max_order 12 --base_dir output/square_site_o12
 ```
 

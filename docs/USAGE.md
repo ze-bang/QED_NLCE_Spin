@@ -111,8 +111,9 @@ qed-nlce --geometry triangular_triangle --pipeline full_ed --max_order 7 \
 `spin_model/1` lattice form: a unit cell (primitive vectors in 1, 2 or 3 dimensions, basis sites, optional local
 frames), bond types (pairs of basis sites with a cell displacement, or neighbour shells), plaquette types, and terms
 of any kind and range on them (exchange matrices, fields, products of spin operators on any number of sites). The
-file's reference reader, the `spin_model` package, must be importable; the file's `cluster` is not used (the
-expansion is on the infinite lattice). Without `--geometry`, `--model` names this file (with
+file's reference reader, the `spin_model` package, must be importable, and QED_Spin must be 0.8.0 or newer (its
+`qed.from_spin_model` reads the cluster Hamiltonians; `--geometry` runs need 0.7.0). The file's `cluster` is not
+used (the expansion is on the infinite lattice). Without `--geometry`, `--model` names this file (with
 `--geometry triangular_triangle` it keeps its old meaning).
 
 | `--expansion` | clusters of order n | Hamiltonian of a cluster | refused |
@@ -152,7 +153,7 @@ and the OFTLM tier are not available on this path yet.
 document itself.
 
 ```json
-{"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.1.1", "commit": "<git commit>",
+{"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.2.0", "commit": "<git commit>",
  "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
  "tasks": {
   "ground_state":   {"can": false, "engine": null, "cost": null, "reasons": ["NLCE gives thermodynamics only"]},
@@ -174,8 +175,8 @@ document itself.
   a spin other than 1/2, a file in the explicit form (the expansion needs the lattice form), a term the chosen
   expansion cannot place, an expansion type the file does not declare, a document the `spin_model` reader rejects
   (for example a non-Hermitian Hamiltonian), an unreadable file. A run prints the same sentence after
-  `qed-nlce: refused:` and exits with status 2. If QED_Spin does not import in this environment, that is a reason
-  too.
+  `qed-nlce: refused:` and exits with status 2. If QED_Spin does not import in this environment, or is older than
+  0.8.0 (no `qed.from_spin_model`), that is a reason too.
 - `engine` is `nlce:<expansion>`, the `--expansion` value to run with. Without `--expansion` the answer is for
   `site`, which places every term of any spin-1/2 lattice-form file.
 - `cost`, given `--max_order`: `core_hours` and `memory_gb`, the two keys every `support/1` cost carries, both

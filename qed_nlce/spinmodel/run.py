@@ -3,9 +3,10 @@
     qed-nlce --model model.json --expansion site|bond|<bond or plaquette types> --max_order N [--base_dir DIR]
 
 Steps: read the file (:mod:`.lattice`), enumerate the distinct clusters with their lattice constants and
-subclusters (:mod:`.clusters`), diagonalize every cluster completely with QED_Spin (``qed.spectrum`` with the
-symmetries ``qed.find_symmetries`` resolves, through :mod:`qed_nlce.ed.engine`), and sum. For every cluster c and
-property P (energy E, specific heat C, entropy S, free energy F, cluster totals, k_B = 1)
+subclusters (:mod:`.clusters`), diagonalize every cluster completely with QED_Spin (``qed.from_spin_model`` reads the
+cluster's explicit document, ``qed.spectrum`` solves it with the symmetries ``qed.find_symmetries`` resolves, through
+:mod:`qed_nlce.ed.engine`), and sum. For every cluster c and property P (energy E, specific heat C, entropy S,
+free energy F, cluster totals, k_B = 1)
 
     W(c) = P(c) - sum_s Y_cs W(s),        S_n = sum_{order(c) <= n} L(c) W(c)
 
@@ -33,7 +34,7 @@ import time
 import numpy as np
 
 from .clusters import enumerate_clusters
-from .lattice import LatticeModel, RefusedModel, import_spin_model
+from .lattice import LatticeModel, RefusedModel
 from ..results import t3_commit  # noqa: F401  (re-exported: callers import it from here)
 
 __all__ = ["main", "run", "cluster_document", "t3_commit", "read_document", "lattice_and_clusters",
@@ -68,12 +69,17 @@ def lattice_and_clusters(doc: dict, expansion: str, max_order: int | None, log=N
 
 
 def qed_unavailable() -> str | None:
-    """Why the cluster diagonalizations cannot run in this environment (QED_Spin does not import), or None."""
+    """Why the cluster diagonalizations cannot run in this environment (QED_Spin does not import, or is older than
+    ``qed.from_spin_model``, which reads the cluster Hamiltonians), or None."""
     try:
-        import qed  # noqa: F401
+        import qed
     except Exception as exc:  # ImportError, or a broken build
         return (f"qed-nlce --model needs QED_Spin (import qed) for the cluster diagonalizations, and it does not "
                 f"import here: {type(exc).__name__}: {exc}")
+    # by name, not by version: builds that report 0.7.1 exist with and without it
+    if not hasattr(qed, "from_spin_model"):
+        return ("qed-nlce --model needs QED_Spin 0.8.0 or newer (qed.from_spin_model, which reads the cluster "
+                f"Hamiltonians); this one is qed {getattr(qed, '__version__', '?')} without it")
     return None
 
 
@@ -93,14 +99,12 @@ def _cluster_thermo(task):
         evals = np.zeros(1 << n)
         info = {"solver": "none (no terms)"}
     else:
-        sm = import_spin_model()
-        from spin_model.qed_export import to_qed_operator
+        import qed
         from ..ed import engine
-        m = sm.load(cluster_document(n, products))
-        qop, const = to_qed_operator(m)
-        cs = engine.resolve_cluster_symmetry(qop)
-        evals = engine.full_spectrum(qop, cs, device=device, point_group=point_group,
-                                     log_tag=f"cluster {cid}", verbose=False) + float(np.real(const))
+        m = qed.from_spin_model(cluster_document(n, products))      # m.H holds the document's constant, if any
+        cs = engine.resolve_cluster_symmetry(m.H)
+        evals = engine.full_spectrum(m.H, cs, device=device, point_group=point_group,
+                                     log_tag=f"cluster {cid}", verbose=False)
         info = {"solver": "qed.spectrum", "abelian": cs.abelian_size, "residues": cs.num_residues,
                 "sz_conserved": cs.sz_conserved, "hash": m.hash}
     out = spectrum_thermodynamics(evals, T)

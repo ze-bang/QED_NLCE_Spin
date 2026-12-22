@@ -221,6 +221,27 @@ def test_plaquette_expansions_high_T():
         assert C[-1, -1] * T[-1] ** 2 == pytest.approx(_exact_ct2(doc), rel=1e-5), exp
 
 
+def test_energy_constants_count_once():
+    """A constant c in the file (per unit cell) shifts E and F by c per basis site at every order and leaves C and S
+    alone; a constant in a cluster document is part of its operator (``qed.from_spin_model``), so its spectrum moves
+    by c, once."""
+    qed = pytest.importorskip("qed")
+    from qed_nlce.ed import engine
+    from qed_nlce.spinmodel import cluster_document
+    T = np.array([0.3, 1.0, 5.0])
+    doc = sm.examples.document("honeycomb_khg")
+    res = {c: _nlce(dict(doc, constant=c), "site", 3, T)["partial_sums"] for c in (0.0, 0.7)}
+    nb = len(doc["lattice"]["basis"])
+    for p, shift in (("energy", 0.7 / nb), ("free_energy", 0.7 / nb), ("entropy", 0.0), ("specific_heat", 0.0)):
+        np.testing.assert_allclose(np.asarray(res[0.7][p]) - np.asarray(res[0.0][p]), shift, atol=1e-13, err_msg=p)
+
+    pair = cluster_document(2, [(1.0 + 0j, (("Sz", 0), ("Sz", 1)))])
+    for c in (0.0, 0.7):
+        H = qed.from_spin_model(dict(pair, constant=c)).H
+        E = engine.full_spectrum(H, engine.resolve_cluster_symmetry(H))
+        np.testing.assert_allclose(np.sort(E), np.array([-0.25, -0.25, 0.25, 0.25]) + c, atol=1e-14)
+
+
 def _builtin_partial_sums(tmp_path, tag, argv, order, triangular=False):
     from qed_nlce.cli import main as nlce_main
     base = tmp_path / tag

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 (2026-12-23)
+
+### Changed requirement
+
+- `qed-nlce --model FILE` and `qed_nlce.support` need QED_Spin 0.8.0 or newer: each cluster's Hamiltonian is read by
+  `qed.from_spin_model` instead of the exporter of the `spin_model` package. With an older QED_Spin a run stops with
+  that reason, and `--support` gives it as the reason for "cannot". The operators and the results are the same up to
+  rounding. `--geometry` runs still need QED_Spin 0.7.0.
+
 ## 1.1.1 (2026-12-18)
 
 ### Fixed

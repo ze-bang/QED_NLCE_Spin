@@ -8,7 +8,7 @@
 The answer is one JSON document of the shared ``support/1`` shape, for the six tasks ``ground_state``,
 ``spectrum``, ``thermodynamics``, ``dynamics``, ``quench`` and ``classical_order``::
 
-    {"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.1.1", "commit": "<git commit>",
+    {"schema": "support/1", "code": "QED_NLCE_Spin", "version": "1.2.0", "commit": "<git commit>",
      "model_hash": "<spin_model hash of the file>", "spin_model_version": "1.0.0",
      "tasks": {"thermodynamics": {"can": true, "engine": "nlce:site",
                                   "cost": {"core_hours": null, "memory_gb": null, "max_order": 4,
@@ -23,7 +23,7 @@ The answer is one JSON document of the shared ``support/1`` shape, for the six t
   answer reads the file with the same functions as a run (:func:`.run.read_document`,
   :func:`.run.lattice_and_clusters`) and turns each refusal of a run into its reason, word for word (spin other
   than 1/2, the explicit form, a term the expansion cannot place, an expansion type the file lacks, a document
-  the reference reader rejects), plus the run's own check that QED_Spin imports.
+  the reference reader rejects), plus the run's own check that QED_Spin imports and has ``qed.from_spin_model``.
 * ``engine`` is ``nlce:<expansion>``, the ``--expansion`` value a run would use. Without one the answer is for
   ``site``, which places every term of any spin-1/2 lattice-form file.
 * ``cost`` (with ``max_order``): the two keys every support/1 cost carries, ``core_hours`` and ``memory_gb``,

@@ -17,6 +17,8 @@ import copy
 import importlib
 import json
 import re
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -223,6 +225,21 @@ def test_missing_qed_is_a_reason():
     assert th["can"] == (why is None)
     if why:
         assert th["reasons"] == [why]
+
+
+def test_a_qed_without_the_model_file_reader_is_refused(monkeypatch):
+    """QED_Spin before 0.8.0 has no ``qed.from_spin_model``: the answer is "cannot" and a run stops, both with the
+    reason that names the version to install (some builds that report 0.7.1 have the function, so it is looked up)."""
+    from qed_nlce.spinmodel import run
+    old = types.ModuleType("qed")
+    old.__version__ = "0.7.1"
+    monkeypatch.setitem(sys.modules, "qed", old)
+    doc = sm.examples.document("xxz_chain")
+    th = support_mod.support(doc)["tasks"]["thermodynamics"]
+    assert not th["can"] and len(th["reasons"]) == 1
+    assert "QED_Spin 0.8.0 or newer" in th["reasons"][0] and "0.7.1" in th["reasons"][0]
+    with pytest.raises(ImportError, match="QED_Spin 0.8.0 or newer"):
+        run(doc, "site", 2, [1.0], log=lambda s: None)
 
 
 def test_a_run_still_needs_expansion_and_order(tmp_path, capsys):
