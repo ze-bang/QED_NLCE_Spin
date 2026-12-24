@@ -9,9 +9,9 @@ same run (the order-4 specific heat by up to 2.2e-12).
 Pure tests (no qed): a worker's start environment, which ``/proc/self/environ`` shows (later changes of
 ``os.environ`` do not reach it), carries the budget whatever the parent's value, and the parent's values come back
 after the pool; wrong pool sizes are refused; no other code in the package makes a process pool or names a thread
-variable, so no second way of starting workers can come back. With qed: repeats of a triangular ``--parallel`` run,
-started with the parent's ``OMP_NUM_THREADS`` at twice the cores (at least 16), give the same bits as a run started
-with 1.
+variable, so no second way of starting workers can come back. With qed: the workers of a triangular ``--parallel``
+run report the threads of their budget, and repeats of the run, started with the parent's ``OMP_NUM_THREADS`` at twice
+the cores (at least 16), give the same bits as a run started with 1.
 """
 from __future__ import annotations
 
@@ -81,10 +81,13 @@ def test_every_worker_pool_comes_from_spawn_pool():
 
 # ------------------------------------------------------------------------------------------- with qed
 
-# As the run in which repeats differed: order 4 and a field, 8 workers (one thread each by the budget). J2 is 0: the
-# expansion in triangles has no place for next-nearest-neighbour bonds, which lie in no up triangle.
-TRI_VARIED = ["--geometry=triangular_triangle", "--pipeline=full_ed", "--max_order=4", "--J1=1", "--J2=0",
-              "--Jz_ratio=0.8", "--h=0.3", "--thermo", "--device=cpu", "--no_cache", "--parallel", "--num_cores=8"]
+# 8 workers, one thread each by the budget. The four couplings and the field leave no symmetry, so every cluster with a
+# bond is one dense block, which qed solves with all threads of the worker. With OpenBLAS the last bits of every 9-site
+# cluster then depend on their number; other libraries can give the same bits for any number, so the test reads the
+# number as well.
+TRI_VARIED = ["--geometry=triangular_triangle", "--pipeline=full_ed", "--max_order=4", "--model=anisotropic", "--Jzz=1",
+              "--Jpm=0.2", "--Jpmpm=0.1", "--Jzpm=0.1", "--h=0.3", "--thermo", "--device=cpu", "--no_cache",
+              "--parallel", "--num_cores=8"]
 PROPS = ("energy", "specific_heat", "entropy")
 
 
@@ -92,7 +95,7 @@ def _cores() -> int:
     return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
 
 
-def test_triangular_parallel_repeats_give_the_same_bits(tmp_path, monkeypatch):
+def test_triangular_parallel_repeats_give_the_same_bits(tmp_path, monkeypatch, capfd):
     pytest.importorskip("qed")
     pytest.importorskip("pynauty")
     pytest.importorskip("h5py")
@@ -101,11 +104,17 @@ def test_triangular_parallel_repeats_give_the_same_bits(tmp_path, monkeypatch):
     scratch = tmp_path / "tmpdir"
     scratch.mkdir()
     monkeypatch.setenv("QED_NLCE_TMPDIR", str(scratch))
+    monkeypatch.setenv("OMP_DISPLAY_ENV", "true")                # each worker's OpenMP prints its settings as it loads
+    for k in ("OMP_PLACES", "OMP_PROC_BIND", "GOMP_CPU_AFFINITY"):
+        monkeypatch.delenv(k, raising=False)                     # else also lists of cores, which can run into a count
 
     def run(name, threads):
         monkeypatch.setenv("OMP_NUM_THREADS", str(threads))
         out = tmp_path / name
         assert nlce_main([*TRI_VARIED, f"--base_dir={out}"]) == 0
+        # the workers' own lines begin with a blank; those of the cluster generator are in the run's log, behind a date
+        printed = re.findall(r"^ .*OMP_NUM_THREADS ?= ?'(\d+)'", capfd.readouterr().err, re.M)
+        assert set(printed) == {"1"}, "threads of the workers"
         return qed_nlce.load(out)[0]
 
     ref = run("one_thread", 1)
