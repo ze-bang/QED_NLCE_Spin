@@ -2,9 +2,9 @@
 
 The score is the sum over the data sets of weight x the sum over temperatures of (data - curve)^2. No cluster is
 diagonalized: the ``qed-nlce`` command line that the fit starts goes through the real parser, and a stand-in for the
-run stores ``known_curve`` in ``nlce.h5``. That curve depends on every coupling, the field, the g factor and the
-temperatures the run was given, so a value that is lost or swapped on the way changes the score. The numbers are exact
-in binary, so most scores are compared with ``==``.
+run stores ``known_curve`` in ``nlce.h5``. That curve depends on everything the fit and the data decide (couplings, g
+factors, order, field, its direction, temperatures), so a value that is lost, swapped or rounded on the way changes the
+score. The numbers are exact in binary, so most scores are compared with ``==``.
 """
 from __future__ import annotations
 
@@ -23,18 +23,18 @@ from qed_nlce import cli  # noqa: E402
 from qed_nlce.analysis import nlc_fit_triangular as fit  # noqa: E402
 from qed_nlce.results import H5_NAME, ResultsFile, point_key  # noqa: E402
 
-FIXED = {"model": "anisotropic", "max_order": 2, "field_dir": [0, 0, 1], "temp_min": 0.5, "temp_max": 10.0,
-         "temp_bins": 4}
-COUPLINGS = [2.0, 0.25, 0.125, -0.5]                             # Jzz, Jpm, Jpmpm, Jzpm
-T = np.array([1.0, 2.0, 4.0, 8.0])
-CURVE = {0.0: np.array([2.375, 2.0, 3.5, 10.25]),                # 2/T + T/4 + T^2/8, by hand: field 0
-         1.0: np.array([1.375, 1.0, 2.5, 9.25]),                 # field 1, g factor 2: one less
-         2.0: np.array([0.375, 0.0, 1.5, 8.25])}                 # field 2: two less
+FIXED = {"max_order": 2, "field_dir": [0, 0, 1], "temp_min": 0.5, "temp_max": 10.0, "temp_bins": 4}
+T = np.array([0.625, 1.25, 2.75, 8.0])
+NAMES = {"xxz_j1j2": ("J1", "J2", "Jz_ratio"), "kitaev": ("J1", "J2", "Gamma", "Gamma_prime"),
+         "anisotropic": ("Jzz", "Jpm", "Jpmpm", "Jzpm", "J2")}
 
 
-def known_curve(temps, args):
-    return (args.Jzz / temps + args.Jpm * temps + args.Jpmpm * temps ** 2
-            + args.Jzpm * args.h * args.g_c)
+def known_curve(temps, *, model, max_order=2, h=0.0, field_dir=(0, 0, 1), g_ab=2.0, g_c=2.0, **options):
+    """A polynomial in T with the model's couplings as coefficients: the first one times T, the next times T^2 and so
+    on. Its constant is the order plus h (g_ab (x - y) + g_c z) for a field h along (x, y, z)."""
+    x, y, z = field_dir
+    constant = max_order + h * (g_ab * (x - y) + g_c * z)
+    return np.polyval([*(options[name] for name in reversed(NAMES[model])), constant], temps)
 
 
 class KnownRun:
@@ -49,7 +49,7 @@ class KnownRun:
         temps = np.loadtxt(args.temp_points_file)
         ResultsFile(os.path.join(args.base_dir, H5_NAME), "geometry").write_point(
             point_key(vars(args)), params=self.point.params, args=vars(args),
-            data={"T": temps, "specific_heat": {"value": known_curve(temps, args)}})
+            data={"T": temps, "specific_heat": {"value": known_curve(temps, **vars(args))}})
         return 0
 
 
@@ -69,18 +69,26 @@ def known_runs(monkeypatch):
     monkeypatch.setattr(fit.subprocess, "run", run)
 
 
+# ------------------------------------------------------------------------------------------- several data sets
+
+COUPLINGS = [2.0, 0.25, 0.125, -0.5]                             # Jzz, Jpm, Jpmpm, Jzpm
+ANISOTROPIC = {"model": "anisotropic", **dict(zip(NAMES["anisotropic"], [*COUPLINGS, 0.0]))}
+
+
 def data_sets(shifts):
-    """Three data sets on the curves of ``CURVE``, moved by ``shifts``. The first names no field (0). The third has no
-    weight (1) and its own window, which leaves out its first and last temperature."""
-    curves = [CURVE[0.0], CURVE[2.0], CURVE[1.0] + [50.0, 0.0, 0.0, 50.0]]
-    more = [{"weight": 2.0}, {"weight": 0.5, "h": 2.0}, {"h": 1.0, "temp_min": 2.0, "temp_max": 4.0}]
-    return [{"temp": T, "spec_heat": curve + shift, "field_dir": [0, 0, 1], **m}
-            for curve, shift, m in zip(curves, shifts, more)]
+    """Three data sets on their curves, moved by ``shifts``. The first names no field (0), the second one along its
+    own direction. The third has no direction (that of ``FIXED``), no weight (1) and its own window, which leaves out
+    its first and last temperature."""
+    tilted = {"h": 2.5, "field_dir": [0.5, 0.25, 1.0]}
+    curves = [known_curve(T, **ANISOTROPIC), known_curve(T, **ANISOTROPIC, **tilted),
+              known_curve(T, **ANISOTROPIC, h=1.25) + [50.0, 0.0, 0.0, 50.0]]
+    more = [{"weight": 2.0}, {"weight": 0.5, **tilted}, {"h": 1.25, "temp_min": 1.25, "temp_max": 2.75}]
+    return [{"temp": T, "spec_heat": curve + shift, **m} for curve, shift, m in zip(curves, shifts, more)]
 
 
 @pytest.mark.parametrize("parallel", [False, True])
 def test_data_on_the_curves_score_zero(parallel, tmp_path):
-    fixed = {**FIXED, "parallel_fields": parallel}
+    fixed = {**FIXED, "model": "anisotropic", "parallel_fields": parallel}
     assert fit.calc_chi_squared(COUPLINGS, fixed, data_sets([0.0, 0.0, 0.0]), str(tmp_path)) == 0.0
 
 
@@ -91,14 +99,46 @@ SHIFTS = [[0.5, -0.25, 0.0, 1.0],                                # 0.25 + 0.0625
 
 @pytest.mark.parametrize("parallel", [False, True])
 def test_shifted_data_score_the_weighted_sum_of_squares(parallel, tmp_path):
-    fixed = {**FIXED, "parallel_fields": parallel}
+    fixed = {**FIXED, "model": "anisotropic", "parallel_fields": parallel}
     assert fit.calc_chi_squared(COUPLINGS, fixed, data_sets(SHIFTS), str(tmp_path)) == 2.625 + 0.5 + 4.0
 
 
 def test_failed_run_scores_1e10_times_its_weight(tmp_path, monkeypatch):
     run = KnownRun.run
-    monkeypatch.setattr(KnownRun, "run", lambda self: 1 if self.point.args.h == 2.0 else run(self))
-    assert fit.calc_chi_squared(COUPLINGS, FIXED, data_sets(SHIFTS), str(tmp_path)) == 2.625 + 0.5e10 + 4.0
+    monkeypatch.setattr(KnownRun, "run", lambda self: 1 if self.point.args.h == 2.5 else run(self))
+    fixed = {**FIXED, "model": "anisotropic"}
+    assert fit.calc_chi_squared(COUPLINGS, fixed, data_sets(SHIFTS), str(tmp_path)) == 2.625 + 0.5e10 + 4.0
+
+
+# ------------------------------------------------------------------------------------------- the parameter lists
+
+HELD = {"fix_exchange": True, "fixed_Jzz": 2.0, "fixed_Jpm": 0.25, "fixed_Jpmpm": 0.125, "fixed_Jzpm": -0.5}
+
+# what is fitted: (parameter list, settings of the fit, options its runs have to get)
+PARAMETER_LISTS = {
+    "J1_J2": ([2.0, 0.25], {}, {"model": "xxz_j1j2", "J1": 2.0, "J2": 0.25, "Jz_ratio": 1.0}),
+    "J1_J2_at_a_ratio": (
+        [2.0, 0.25], {"Jz_ratio": 0.75}, {"model": "xxz_j1j2", "J1": 2.0, "J2": 0.25, "Jz_ratio": 0.75}),
+    "J1_J2_ratio": (
+        [2.0, 0.25, 0.75], {"fit_Jz_ratio": True}, {"model": "xxz_j1j2", "J1": 2.0, "J2": 0.25, "Jz_ratio": 0.75}),
+    "J_K_Gamma_Gammaprime": (                                    # K goes by the name J2
+        COUPLINGS, {"model": "kitaev"}, {"model": "kitaev", **dict(zip(NAMES["kitaev"], COUPLINGS))}),
+    "four_couplings_at_a_J2": (COUPLINGS, {"model": "anisotropic", "J2": 0.75}, {**ANISOTROPIC, "J2": 0.75}),
+    "four_couplings_J2_g": (
+        [*COUPLINGS, 0.75, 3.0], {"model": "anisotropic", "fit_J2": True, "fit_g_c": True},
+        {**ANISOTROPIC, "J2": 0.75, "g_c": 3.0}),
+    "g_at_given_couplings": (
+        [3.0], {"model": "anisotropic", "fit_g_c": True, **HELD}, {**ANISOTROPIC, "g_c": 3.0}),
+}
+
+
+@pytest.mark.parametrize("name", PARAMETER_LISTS)
+def test_parameters_reach_the_run_in_their_order(name, tmp_path):
+    """One data set, 0.5 above its curve at one temperature. Each list ends with the width of the data set, here 0."""
+    params, settings, options = PARAMETER_LISTS[name]
+    data = [{"temp": T, "h": 1.25, "spec_heat": known_curve(T, h=1.25, **options) + [0.0, 0.5, 0.0, 0.0]}]
+    fixed = {**FIXED, "fit_broadening": True, **settings}
+    assert fit.calc_chi_squared([*params, 0.0], fixed, data, str(tmp_path)) == 0.25
 
 
 def test_fitted_g_factor_and_widths(tmp_path):
@@ -107,10 +147,10 @@ def test_fitted_g_factor_and_widths(tmp_path):
     below). Beyond its ends the curve is continued with its last value, so both end points move by w1 + 2 w2 and the
     points next to them by w2. The first data set has width 0 and lies on its curve."""
     temps = np.arange(1.0, 6.0)
-    couplings, g_factor, widths = [0.0, 1.0, 0.0, 0.5], 3.0, [0.0, 0.5]
-    data = [{"temp": temps, "spec_heat": temps, "h": 0.0},
-            {"temp": temps, "spec_heat": temps + 3.0, "h": 2.0}]    # 0.5 x field 2 x g factor 3
-    fixed = {**FIXED, "fit_g_c": True, "fit_broadening": True}
+    couplings, g_factor, widths = [1.0, 0.0, 0.0, 0.0], 3.0, [0.0, 0.5]
+    data = [{"temp": temps, "spec_heat": temps + 2.0, "h": 0.0},              # 2: the order
+            {"temp": temps, "spec_heat": temps + 2.0 + 6.0, "h": 2.0}]        # 6: field 2 x g factor 3
+    fixed = {**FIXED, "model": "anisotropic", "fit_g_c": True, "fit_broadening": True}
     norm = 1 + 2 * math.exp(-2) + 2 * math.exp(-8)
     w1, w2 = math.exp(-2) / norm, math.exp(-8) / norm               # exp(-distance^2 / (2 x 0.5^2)), normalized
     score = fit.calc_chi_squared([*couplings, g_factor, *widths], fixed, data, str(tmp_path))
