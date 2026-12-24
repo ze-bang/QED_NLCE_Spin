@@ -36,7 +36,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-xdist>=3"]
+dev = [
+    "pytest>=7",
+    "pytest-xdist>=3",
+    # spin_model 2.0.0, pinned to its commit: the reader of the --model files
+    'spin_model @ https://github.com/ze-bang/spin_model/archive/0cac00596943db6ce644460eeded4c35ef963cbb.tar.gz ; python_version >= "3.10"',
+]
 
 [tool.pytest.ini_options]
 # Only collect the real test-suite; analysis/ contains CLI scripts that

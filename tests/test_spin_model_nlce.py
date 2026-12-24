@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections import Counter, defaultdict
 from fractions import Fraction
 
 import numpy as np
 import pytest
 
+if os.environ.get("REQUIRE_SPIN_MODEL"):  # set in CI: a missing reader is an error, not a skip
+    import spin_model  # noqa: F401
 sm = pytest.importorskip("spin_model")
 pytest.importorskip("pynauty")
 
@@ -294,7 +297,6 @@ def test_same_numbers_as_the_triangular_geometry(tmp_path):
 
 def test_cli_writes_nlce_h5_and_refuses_with_status_2(tmp_path):
     pytest.importorskip("qed")
-    import os
     import qed_nlce
     from qed_nlce.cli import main as nlce_main
     f = tmp_path / "tri.json"

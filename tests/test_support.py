@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import os
 import re
 import sys
 import types
@@ -23,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+if os.environ.get("REQUIRE_SPIN_MODEL"):  # set in CI: a missing reader is an error, not a skip
+    import spin_model  # noqa: F401
 sm = pytest.importorskip("spin_model")
 pytest.importorskip("pynauty")
 

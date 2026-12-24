@@ -20,6 +20,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The dev extra installs spin_model, the reader of the --model files; without it the two test files
+  # that need it fail instead of skipping.
+  REQUIRE_SPIN_MODEL: "1"
+
 jobs:
   # ---------------------------------------------------------------------------
   # Single lane: build the sibling ze-bang/QED_Spin wheel from its main
