@@ -82,9 +82,8 @@ def test_every_worker_pool_comes_from_spawn_pool():
 # ------------------------------------------------------------------------------------------- with qed
 
 # 8 workers, one thread each by the budget. The four couplings and the field leave no symmetry, so every cluster with a
-# bond is one dense block, which qed solves with all threads of the worker. With OpenBLAS the last bits of every 9-site
-# cluster then depend on their number; other libraries can give the same bits for any number, so the test reads the
-# number as well.
+# bond is one dense block, which qed solves with all threads of the worker. Whether the last bits then depend on their
+# number differs from one build of the linear algebra library to the next, so the test reads the number itself.
 TRI_VARIED = ["--geometry=triangular_triangle", "--pipeline=full_ed", "--max_order=4", "--model=anisotropic", "--Jzz=1",
               "--Jpm=0.2", "--Jpmpm=0.1", "--Jzpm=0.1", "--h=0.3", "--thermo", "--device=cpu", "--no_cache",
               "--parallel", "--num_cores=8"]
