@@ -81,8 +81,9 @@ def test_every_worker_pool_comes_from_spawn_pool():
 
 # ------------------------------------------------------------------------------------------- with qed
 
-# The run in which repeats differed: order 4, J2 and a field, 8 workers (one thread each by the budget).
-TRI_VARIED = ["--geometry=triangular_triangle", "--pipeline=full_ed", "--max_order=4", "--J1=1", "--J2=0.1",
+# As the run in which repeats differed: order 4 and a field, 8 workers (one thread each by the budget). J2 is 0: the
+# expansion in triangles has no place for next-nearest-neighbour bonds, which lie in no up triangle.
+TRI_VARIED = ["--geometry=triangular_triangle", "--pipeline=full_ed", "--max_order=4", "--J1=1", "--J2=0",
               "--Jz_ratio=0.8", "--h=0.3", "--thermo", "--device=cpu", "--no_cache", "--parallel", "--num_cores=8"]
 PROPS = ("energy", "specific_heat", "entropy")
 
