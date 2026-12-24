@@ -1,0 +1,10 @@
+{
+ "version": 1,
+ "words": "2d1dba11f40e",
+ "counts": {
+  "10": {
+   "qed_nlce/analysis/nlc_fit_bond.py": 1557,
+   "qed_nlce/analysis/nlc_fit_triangular.py": 1556
+  }
+ }
+}

@@ -34,6 +34,7 @@ The answer is one JSON document of the shared ``support/1`` shape, for the six t
 """
 from __future__ import annotations
 
+import logging
 from .lattice import RefusedModel, import_spin_model
 # by name: the package attribute ``run`` is the function run(), not the module
 from .run import lattice_and_clusters, qed_unavailable, read_document, t3_commit
@@ -92,8 +93,8 @@ def support(model, expansion: str | None = None, max_order: int | None = None) -
     if sm is not None and isinstance(doc, dict):
         try:
             model_hash = sm.load(doc).hash
-        except Exception:
-            model_hash = None
+        except Exception as exc:
+            logging.warning("no model_hash in the answer, spin_model cannot read the model: %s: %s", type(exc).__name__, exc)
 
     tasks = {}
     for task in TASKS:

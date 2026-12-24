@@ -1,0 +1,13 @@
+# Exceptions to the shared code rules (code-checks). Each has a reason and an end date; an expired or unused one fails.
+
+[[allow]]
+rule = 1
+file = "tests/oracle/site_generator.py"
+reason = "the tests' independent cluster generator, kept as it was to check the production one"
+until = 2027-12-31
+
+[[allow]]
+rule = 1
+file = "qed_nlce/prep/generate_pyrochlore_clusters.py"
+reason = "the twin is the tests' independent cluster generator, kept as it was to check the production one"
+until = 2027-12-31

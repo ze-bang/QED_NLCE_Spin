@@ -35,10 +35,8 @@ local IDs but the same graph topology share a hash and therefore share
 a cache entry -- a useful win at high orders where many isomorphic
 clusters appear in different embeddings.
 
-If networkx is not available we fall back to a degree-sequence-based
-canonical form, which is weaker (sometimes hashes non-isomorphic
-graphs together; the eigenvalue cache then catches the divergence via
-the Hamiltonian-content hash, so correctness is preserved).
+The hash can be equal for graphs that are not isomorphic. The eigenvalue
+cache stays correct: its key also holds the Hamiltonian-content hash.
 """
 
 from __future__ import annotations
@@ -242,41 +240,29 @@ def _parse_adjacency_from_dat(cluster_file: str) -> Optional[list[list[int]]]:
     return rows
 
 
-def _wl_hash_or_degree_sequence(adjacency: list[list[int]]) -> str:
-    """Canonical hash of a simple undirected graph.
+def _wl_hash(adjacency: list[list[int]]) -> str:
+    """Weisfeiler-Lehman hash (networkx) of a simple undirected graph: the same for isomorphic graphs."""
+    import networkx as nx  # type: ignore
 
-    Uses NetworkX Weisfeiler-Lehman if available (graph-isomorphism
-    invariant); otherwise falls back to a sorted degree-sequence hash.
-    """
-    try:
-        import networkx as nx  # type: ignore
-
-        n = len(adjacency)
-        g = nx.Graph()
-        g.add_nodes_from(range(n))
-        for i in range(n):
-            for j in range(i + 1, n):
-                if adjacency[i][j]:
-                    g.add_edge(i, j)
-        return nx.weisfeiler_lehman_graph_hash(g)
-    except Exception:
-        # Fallback: sorted degree sequence + edge count.
-        degs = sorted(sum(row) for row in adjacency)
-        edges = sum(sum(row) for row in adjacency) // 2
-        s = f"degseq:{degs}:edges:{edges}"
-        return hashlib.sha256(s.encode("utf-8")).hexdigest()[:_HASH_LEN]
+    n = len(adjacency)
+    g = nx.Graph()
+    g.add_nodes_from(range(n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            if adjacency[i][j]:
+                g.add_edge(i, j)
+    return nx.weisfeiler_lehman_graph_hash(g)
 
 
 def canonical_cluster_hash(cluster_file: str) -> str:
     """Hash of a cluster's *graph topology* (vertex labels factored out).
 
-    Hashes the parsed adjacency matrix via Weisfeiler-Lehman (or a
-    degree-sequence fallback). Falls back to hashing the raw file
-    contents if the adjacency block can't be parsed.
+    Hashes the parsed adjacency matrix via Weisfeiler-Lehman, or the raw
+    file contents if the adjacency block can't be parsed.
     """
     adj = _parse_adjacency_from_dat(cluster_file)
     if adj is not None:
-        return _wl_hash_or_degree_sequence(adj)[:_HASH_LEN]
+        return _wl_hash(adj)[:_HASH_LEN]
     # Last-resort fallback: hash the file contents verbatim.
     h = hashlib.sha256()
     try:
@@ -297,7 +283,7 @@ def _qed_api() -> str:
     try:
         import qed
         return ".".join(str(qed.__version__).split(".")[:2])
-    except Exception:  # noqa: BLE001 - the key must be computable without qed
+    except (ImportError, AttributeError):  # the key must be computable without qed
         return "unknown"
 
 

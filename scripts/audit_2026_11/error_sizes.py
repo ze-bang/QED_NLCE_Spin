@@ -82,7 +82,7 @@ for k, t in enumerate(T):
 
 
 # (c) Euler
-def euler_old(S, l=3):
+def euler_before_fix(S, l=3):
     n = len(S); inc = np.diff(S, axis=0, prepend=np.zeros_like(S[:1]))
     lu = min(l, max(2, n - 3)); base = S[n - lu - 1]; tail = list(inc[n - lu:])
     rows = [tail]
@@ -92,8 +92,8 @@ def euler_old(S, l=3):
 
 
 seq_old = np.vstack([np.zeros_like(col[0]), col[1:]])      # old kernel: S_0 = 0 placeholder, orders 1..4
-eo, en = euler_old(seq_old), euler_sum(col[1:], 3)
+eo, en = euler_before_fix(seq_old), euler_sum(col[1:], 3)
 print("(c) Euler on (b), coloured")
 for k, t in enumerate(T):
     if k % 6 == 0:
-        print(f"  T={t:7.3f}  bare4={col[4, k]:.6f}  euler_new={en[k]:.6f}  euler_old={eo[k]:.6f}")
+        print(f"  T={t:7.3f}  bare4={col[4, k]:.6f}  euler_new={en[k]:.6f}  euler_before_fix={eo[k]:.6f}")

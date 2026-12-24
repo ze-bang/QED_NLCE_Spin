@@ -9,7 +9,7 @@ to experimental specific heat data using various optimization methods.
 import os
 import sys
 import subprocess
-from qed_nlce.analysis._nlce_out import read_curve, require_full_ed
+from qed_nlce.analysis._nlce_out import NumpyJSONEncoder, read_curve, require_full_ed
 import argparse
 import logging
 import tempfile
@@ -35,22 +35,6 @@ except ImportError:
     BAYESIAN_OPT_AVAILABLE = False
     print("Warning: scikit-optimize not available. Install with: pip install scikit-optimize")
     print("Bayesian optimization methods will not be available.")
-
-
-class NumpyJSONEncoder(json.JSONEncoder):
-    """Custom JSON encoder to handle NumPy data types"""
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        elif isinstance(obj, np.floating):
-            return float(obj)
-        elif isinstance(obj, np.bool_):
-            return bool(obj)
-        elif isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
-
-
 
 
 def setup_logging(log_file):
@@ -1072,7 +1056,8 @@ def analyze_optimization_landscape(obj_func, best_params, bounds, args=(), n_sam
                 'params': test_params.copy(),
                 'chi_squared': chi_squared
             })
-        except:
+        except Exception as e:
+            logging.warning("landscape point %s skipped: %s: %s", test_params, type(e).__name__, e)
             continue
     
     if landscape_data:

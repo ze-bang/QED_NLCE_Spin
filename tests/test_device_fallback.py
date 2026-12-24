@@ -135,7 +135,7 @@ def test_missing_gpu_is_not_hidden(monkeypatch):
 def _gpu_visible() -> bool:
     try:
         return bool(qed.has_cuda_build()) and int(qed._core.cuda_device_count()) > 0
-    except Exception:
+    except (AttributeError, RuntimeError):  # a CPU build, or no driver
         return False
 
 

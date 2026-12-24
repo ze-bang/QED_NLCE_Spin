@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 import os
 import sys
 import subprocess
-from qed_nlce.analysis._nlce_out import read_curve, require_full_ed
+from qed_nlce.analysis._nlce_out import NumpyJSONEncoder, read_curve, require_full_ed
 import logging
 import json
 import tempfile
@@ -42,20 +42,6 @@ try:
 except ImportError:
     HAS_SKOPT = False
 import time
-
-
-class NumpyJSONEncoder(json.JSONEncoder):
-    """Custom JSON encoder to handle NumPy data types"""
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        elif isinstance(obj, np.floating):
-            return float(obj)
-        elif isinstance(obj, np.bool_):
-            return bool(obj)
-        elif isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
 
 
 class CostLandscapeLogger:
@@ -732,7 +718,8 @@ def plot_results(exp_datasets, fixed_params, best_params, work_dir, output_dir):
                 try:
                     _, ct, cs = future.result()
                     plot_results_map[idx] = (ct, cs)
-                except Exception:
+                except Exception as e:
+                    logging.warning("no NLCE curve in the plot for dataset %d: %s: %s", idx, type(e).__name__, e)
                     plot_results_map[idx] = (None, None)
     else:
         for task in tasks:

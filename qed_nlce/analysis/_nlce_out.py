@@ -7,11 +7,27 @@ newest point whose model parameters equal the values on the command line.
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from ..results import load_point
 
-__all__ = ["command_options", "read_point", "read_curve", "require_full_ed"]
+__all__ = ["NumpyJSONEncoder", "command_options", "read_point", "read_curve", "require_full_ed"]
+
+
+class NumpyJSONEncoder(json.JSONEncoder):
+    """Custom JSON encoder to handle NumPy data types"""
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        elif isinstance(obj, np.floating):
+            return float(obj)
+        elif isinstance(obj, np.bool_):
+            return bool(obj)
+        elif isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return super().default(obj)
 
 
 def require_full_ed(method, option: str) -> None:

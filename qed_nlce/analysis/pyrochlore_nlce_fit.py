@@ -134,8 +134,8 @@ class _ResultCache:
                     result = {k: grp[k][()] for k in grp}
                     self._hits += 1
                     return result
-        except Exception:
-            pass
+        except Exception as e:
+            logging.warning("cache read failed, the point is computed again: %s: %s", type(e).__name__, e)
         self._misses += 1
         return None
 

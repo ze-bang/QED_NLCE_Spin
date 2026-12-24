@@ -77,7 +77,7 @@ def t3_commit() -> str:
         dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
                                capture_output=True, text=True, timeout=10).stdout.strip()
         return (r.stdout.strip() or "unknown") + ("+dirty" if dirty else "")
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # git missing, or slower than the timeout
         return "unknown"
 
 
@@ -91,8 +91,8 @@ def t2_snapshot() -> dict:
         try:
             from qed._support import commit as _commit
             info["qed_commit"] = str(_commit())
-        except Exception:
-            pass
+        except Exception as exc:
+            info["qed_commit_error"] = f"{type(exc).__name__}: {exc}"
     except Exception as exc:  # pragma: no cover - environment dependent
         info["qed_error"] = f"{type(exc).__name__}: {exc}"
     return info
