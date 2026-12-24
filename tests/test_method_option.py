@@ -3,12 +3,13 @@ and the eigenvalue cache key it had in 1.0.0; every other value stops the run wi
 
 The option changes no number (every cluster is diagonalized in full); it only enters the two saved keys, so it stays
 for old command lines. Nothing is diagonalized here: the workflow is replaced by a stub that keeps the parsed
-arguments.
+arguments. The last test pins the point key of a ``--model FILE`` run in the same way.
 """
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import json
 import sys
 
 import pytest
@@ -17,6 +18,7 @@ from qed_nlce import cli
 from qed_nlce.core.cache import EigenvalueCache
 from qed_nlce.pipelines.full_ed import ED_METHODS
 from qed_nlce.results import point_key
+from qed_nlce.spinmodel.examples import square_heisenberg_document
 
 BASES = {
     "pyrochlore": ["--geometry", "pyrochlore", "--max_order", "2", "--Jxx", "1", "--Jyy", "1", "--Jzz", "1",
@@ -123,3 +125,17 @@ def test_unknown_value_is_refused_through_the_triangular_driver(method, monkeypa
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert "--method" in err and ", ".join(ED_METHODS) in err, err
+
+
+def test_model_file_run_keeps_its_point_key(tmp_path, monkeypatch):
+    """The key covers the options that change numbers and the file's content, not its path. A changed key would make
+    finished points of saved files run again. The run itself is replaced: nothing is enumerated or diagonalized."""
+    model_run = importlib.import_module("qed_nlce.spinmodel.run")
+    keys = []
+    monkeypatch.setattr(model_run, "run", lambda *args, **options: {"model": {}})
+    monkeypatch.setattr(model_run, "write_outputs", lambda res, base, key, args, log: keys.append(key))
+    path = tmp_path / "square.json"
+    path.write_text(json.dumps(square_heisenberg_document()))
+    assert cli.main(["--model", str(path), "--expansion", "site", "--max_order", "4", "--temp_min", "0.1",
+                     "--temp_max", "10", "--temp_bins", "50", "--base_dir", str(tmp_path / "run")]) == 0
+    assert keys == ["e08dc24101b5a019a50c23d5"]
