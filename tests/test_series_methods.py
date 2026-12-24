@@ -132,6 +132,10 @@ def test_brezinski_gives_a_plain_sum_when_the_sums_are_small():
     small = np.array(SEQUENCES["general"]) / 100
     run = series_method("brezinski_theta")
     assert [run(small[:n]) for n in range(3, 8)] == [small[2], small[2], small[4], small[4], small[6]]
+    # At the limit: x, 2 x, 2.5 x have the right estimate 3 x and the largest entry 2 / x. It is 99.4 times the largest
+    # sum for the first x, and kept, and 100.5 times for the second, and replaced.
+    estimates = [run(x * np.array([1, 2, 2.5])) / x for x in (0.0897, 0.0892)]
+    assert estimates == pytest.approx([3, 2 + 1 / (2.5 * 0.0892 ** 2 - 1)], rel=1e-12)
 
 
 # ------------------------------------------------------------------------------------------- the stored tree
