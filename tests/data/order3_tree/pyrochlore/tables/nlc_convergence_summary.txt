@@ -1,0 +1,5 @@
+# Trusted for T >= trusted_T_min: last two bare orders AND Euler vs Wynn agree to 1%
+energy	trusted_T_min	1.12468265e+00
+specific_heat	trusted_T_min	2.00000000e+00
+entropy	trusted_T_min	6.32455532e-01
+free_energy	trusted_T_min	3.55655882e-01

@@ -1,16 +1,24 @@
-"""The series methods of the triangular sum (run/NLC_sum_triangular.py) on short sequences with known answers.
+"""The series methods of the triangular sum (run/NLC_sum_triangular.py) on short sequences with known answers, and the
+tables both summation programs write for a small stored cluster tree.
 
 A series method extrapolates the partial sums S_0, S_1, ... of successive orders (S_0: single sites). The stored
 estimates are exact: they were formed with fractions from the textbook formulas. Rows that are wrong today are listed
-with their reason and the right value in ``WRONG_TODAY``.
+with their reason and the right value in ``WRONG_TODAY``. No diagonalization: the tree (tests/data/order3_tree) holds
+every cluster's levels.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from qed_nlce.core.resummation import wynn_epsilon
+from qed_nlce.run import NLC_sum, NLC_sum_triangular
 from qed_nlce.run.NLC_sum_triangular import NLCExpansionTriangular
+
+# ------------------------------------------------------------------------------------------- short sequences
 
 SEQUENCES = {
     "geometric": [1, 1.5, 1.75, 1.875],                          # limit 2
@@ -124,3 +132,91 @@ def test_brezinski_gives_a_plain_sum_when_the_sums_are_small():
     small = np.array(SEQUENCES["general"]) / 100
     run = series_method("brezinski_theta")
     assert [run(small[:n]) for n in range(3, 8)] == [small[2], small[2], small[4], small[4], small[6]]
+
+
+# ------------------------------------------------------------------------------------------- the stored tree
+
+TREE = Path(__file__).resolve().parent / "data" / "order3_tree"
+
+
+def run_program(kernel, lattice, out, monkeypatch, *options):
+    monkeypatch.setattr(sys, "argv", [
+        "sum", f"--cluster_dir={TREE / lattice / 'clusters'}", f"--eigenvalue_dir={TREE / lattice / 'levels'}",
+        f"--output_dir={out}", "--temp_min=0.2", "--temp_max=20", "--temp_bins=9", *options])
+    kernel.main()
+
+
+def assert_same_table(new: Path, stored: Path):
+    """Words equal, numbers to 1e-11: they are of order one, and at the lowest T the triangular sum is rounded at
+    1e-12."""
+    def cells(path):
+        for word in path.read_text().split():
+            try:
+                yield float(word)
+            except ValueError:
+                yield word
+    assert list(cells(new)) == [pytest.approx(x, rel=1e-11, abs=1e-11) if isinstance(x, float) else x
+                                for x in cells(stored)], stored.name
+
+
+def test_pyrochlore_tables(tmp_path, monkeypatch):
+    run_program(NLC_sum, "pyrochlore", tmp_path, monkeypatch)
+    stored = sorted((TREE / "pyrochlore" / "tables").iterdir())
+    assert [p.name for p in sorted(tmp_path.iterdir())] == [p.name for p in stored]
+    for path in stored:
+        assert_same_table(tmp_path / path.name, path)
+
+
+@pytest.mark.parametrize("name,column", [("direct", "bare_last"), ("euler", "euler"), ("wynn", "wynn")])
+def test_pyrochlore_method_writes_its_estimate(name, column, tmp_path, monkeypatch):
+    run_program(NLC_sum, "pyrochlore", tmp_path, monkeypatch, f"--resummation_method={name}")
+    comparison = tmp_path / "nlc_resummation_comparison.txt"
+    columns = comparison.read_text().splitlines()[1].lstrip("# ").split()
+    for prop in ("energy", "specific_heat", "entropy", "free_energy"):
+        np.testing.assert_array_equal(np.loadtxt(tmp_path / f"nlc_{prop}.txt")[:, 1],
+                                      np.loadtxt(comparison)[:, columns.index(f"{prop}_{column}")])
+
+
+# --resummation value -> the method it applies (None: the last sum)
+TRIANGULAR_NAMES = {
+    "none": None, "direct": None, "auto": "euler_resummation", "euler": "euler_resummation",
+    "wynn": "wynn_epsilon", "shanks": "wynn_epsilon", "robust": "wynn_epsilon",
+    "wynn_multi": "wynn_epsilon_multi_start", "brezinski": "brezinski_theta", "theta": "brezinski_theta",
+    "aitken": "iterated_aitken", "pade": "pade_approximant",
+}
+
+
+def triangular_tables(name, out, monkeypatch):
+    """The triangular sum with ``--resummation name``: (temperatures, {quantity: final values}, {quantity: sums by
+    order}). The sums by order do not depend on the method, so they have to equal the stored ones every time."""
+    monkeypatch.setattr(NLCExpansionTriangular, "plot_results", lambda self, *args: None)
+    run_program(NLC_sum_triangular, "triangular", out, monkeypatch, f"--resummation={name}")
+    final, sums = {}, {}
+    for prop in ("energy", "specific_heat", "entropy"):
+        assert_same_table(out / f"nlc_{prop}_by_order.txt", TREE / "triangular" / "tables" / f"nlc_{prop}_by_order.txt")
+        temps, *rows = np.loadtxt(out / f"nlc_{prop}_by_order.txt").T
+        final[prop], sums[prop] = np.loadtxt(out / f"nlc_{prop}.txt")[:, 1], np.array(rows)
+    return temps, final, sums
+
+
+@pytest.mark.parametrize("name", sorted(TRIANGULAR_NAMES))
+def test_triangular_name_applies_its_method(name, tmp_path, monkeypatch):
+    _, final, sums = triangular_tables(name, tmp_path, monkeypatch)
+    method = TRIANGULAR_NAMES[name]
+    for prop, rows in sums.items():
+        want = rows[-1] if method is None else series_method(method)(rows)
+        np.testing.assert_allclose(final[prop], want, rtol=1e-12, atol=1e-12, err_msg=prop)
+
+
+def test_entropy_derived_specific_heat(tmp_path, monkeypatch):
+    """``entropy_derived``: energy and entropy S are Euler estimates and C = dS / d ln T, on this grid of equal steps in
+    ln T the central difference (one-sided at the ends); Euler's own C goes to a table of its own."""
+    temps, final, sums = triangular_tables("entropy_derived", tmp_path, monkeypatch)
+    euler = {prop: series_method("euler_resummation")(rows) for prop, rows in sums.items()}
+    for prop in ("energy", "entropy"):
+        np.testing.assert_allclose(final[prop], euler[prop], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(np.loadtxt(tmp_path / "nlc_specific_heat_direct.txt")[:, 1], euler["specific_heat"],
+                               rtol=1e-12, atol=1e-12)
+    S, step = euler["entropy"], np.log(temps[1] / temps[0])
+    want = np.concatenate([[S[1] - S[0]], (S[2:] - S[:-2]) / 2, [S[-1] - S[-2]]]) / step
+    np.testing.assert_allclose(final["specific_heat"], want, rtol=1e-11, atol=1e-11)

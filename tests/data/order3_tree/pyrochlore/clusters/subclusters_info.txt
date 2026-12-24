@@ -1,0 +1,16 @@
+# Subclusters information for each distinct cluster
+# Format: Cluster_ID, Order, Subclusters[(ID, Y_cs), ...]
+# Order 0 = single site; W(c) = P(c) - sum_s Y_cs W(s)
+
+Cluster 1 (Order 0):
+  No subclusters (single site)
+
+Cluster 2 (Order 1):
+  Subclusters: (1, 4)
+
+Cluster 3 (Order 2):
+  Subclusters: (1, 7), (2, 2)
+
+Cluster 4 (Order 3):
+  Subclusters: (1, 10), (2, 3), (3, 2)
+
