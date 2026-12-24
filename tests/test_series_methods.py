@@ -151,8 +151,7 @@ def run_program(kernel, lattice, out, monkeypatch, *options):
 
 
 def assert_same_table(new: Path, stored: Path):
-    """Words equal, numbers to 1e-11: they are of order one, and at the lowest T the triangular sum is rounded at
-    1e-12."""
+    """Words equal, numbers to 1e-11: they are of order one, and at low T the triangular sum is rounded at 1e-12."""
     def cells(path):
         for word in path.read_text().split():
             try:

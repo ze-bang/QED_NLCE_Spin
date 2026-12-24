@@ -20,6 +20,6 @@ In each folder:
 
 Checked when they were made: the levels against a brute-force diagonalization (`tests/oracle/dense.py` without
 symmetries; largest difference 3e-14), and the sums by order against a separate sum in extended precision (largest
-difference 1e-12, for the specific heat of the triangular sum at the lowest temperature).
+difference 1e-12, for the specific heat of the triangular sum at the second lowest temperature, 0.36).
 
 `.gitignore` leaves out every folder named `output`: add a new level file with `git add -f`.
